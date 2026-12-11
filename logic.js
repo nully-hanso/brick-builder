@@ -129,3 +129,28 @@ export function viewAxes(fx, fz) {
   const snap = (x, z) => Math.abs(x) >= Math.abs(z) ? [Math.sign(x), 0] : [0, Math.sign(z)];
   return { up: snap(fx, fz), right: snap(-fz, fx) };
 }
+
+const stepList = bricks => [...new Set(bricks.map(b => b.step))].sort((a, b) => a - b);
+
+// Sections ("구간") as 0-based indices into the sorted step list: [{start, end}], end inclusive.
+// A step starts a section if any of its bricks has sec; with no flag anywhere, a new section every 10 steps.
+export function sections(bricks) {
+  const steps = stepList(bricks), flagged = new Set(bricks.filter(b => b.sec).map(b => b.step));
+  const starts = steps.map((_, i) => i).filter(i => i === 0 || (flagged.size ? flagged.has(steps[i]) : i % 10 === 0));
+  return starts.map((s, j) => ({ start: s, end: (starts[j + 1] ?? steps.length) - 1 }));
+}
+
+// Same order and length, so selected indices stay valid. starts: Set of step values.
+function withSectionStarts(bricks, starts) {
+  return bricks.map(({ sec, ...b }) => (starts.has(b.step) ? { ...b, sec: true } : b));
+}
+
+// Flags every 10th step (the first step too, so the result is manual mode and can be adjusted).
+export const autoSections = bricks => withSectionStarts(bricks, new Set(stepList(bricks).filter((_, i) => i % 10 === 0)));
+
+// Toggles a section start at `step`, starting from the sections currently in effect (auto or manual).
+export function toggleSectionAt(bricks, step) {
+  const steps = stepList(bricks), starts = new Set(sections(bricks).map(s => steps[s.start]));
+  if (step !== steps[0]) starts.has(step) ? starts.delete(step) : starts.add(step);
+  return withSectionStarts(bricks, starts);
+}

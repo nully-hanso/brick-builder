@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#eef2f6">
 <link rel="manifest" href="manifest.webmanifest">
 <title>블록 조립</title>
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.185.0/build/three.module.js",
@@ -64,14 +64,15 @@
   <div class="stage"></div>
   <div id="stepsBar">
     <label class="toggle"><input id="oneStep" type="checkbox" checked> 블록 하나 = 한 단계</label>
+    <button id="autoSec">구간 자동 나누기</button>
+    <span id="secInfo" class="pill"></span>
     <button id="nextStep" class="primary big hidden">다음 단계 →</button>
   </div>
   <div id="actBar" class="hidden">
-    <button data-act="confirm" class="primary big only-pending">놓기 ✓</button>
-    <button data-act="cancel" class="big only-pending">취소 ✕</button>
     <button data-act="delete" class="danger only-sel">지우기</button>
     <button data-act="rotate">⟳ 회전</button>
     <button data-act="dup" class="only-sel">복제</button>
+    <button data-act="sec" class="only-sel">여기서 새 구간</button>
     <button data-act="left" aria-label="왼쪽">←</button>
     <button data-act="right" aria-label="오른쪽">→</button>
     <button data-act="up" aria-label="뒤로">↑</button>
@@ -79,6 +80,10 @@
     <button data-act="raise">한 층 위</button>
     <button data-act="lower">한 층 아래</button>
     <button data-act="deselect" class="only-sel">선택 해제</button>
+  </div>
+  <div id="ghostBtns" class="hidden">
+    <button data-act="confirm" class="primary">✓ 놓기</button>
+    <button data-act="cancel" aria-label="취소">✕</button>
   </div>
   <div id="toast" class="hidden"></div>
   <aside id="palette">
@@ -122,24 +127,26 @@
   <header class="topbar">
     <button id="plEdit">← 편집으로 돌아가기</button>
     <button id="plHome">홈</button>
+    <button id="plFit">⤢ 화면 맞춤</button>
     <span id="plCounter" class="counter"></span>
   </header>
   <div id="plNeed" class="need"></div>
   <div class="stage"></div>
+  <div id="plBar" aria-label="단계 막대"><div class="track"><div class="fill"></div><div class="marks"></div><div class="thumb"></div></div></div>
   <div class="plnav">
     <button id="plPrev" class="navbtn">◀</button>
-    <span class="hint">위아래로 밀면 단계가 바뀌고, 옆으로 밀면 돌아가요</span>
+    <span class="hint">한 손가락: 돌리기 · 두 손가락: 확대·이동 · 오른쪽 막대: 단계</span>
     <button id="plNext" class="navbtn">▶</button>
   </div>
   <div id="plStart" class="startcard">
-    <h2>전체 부품</h2>
+    <h2 id="plCardTitle">이 부품을 준비하세요</h2>
     <div id="plAll" class="partlist"></div>
-    <button id="plGo" class="big primary">시작</button>
+    <button id="plGo" class="big primary">준비됐어요</button>
   </div>
 </section>
 
 <div id="warn" class="hidden"><span></span><button id="warnClose">닫기</button></div>
 
-<script type="module" src="app.js?v=4"></script>
+<script type="module" src="app.js?v=5"></script>
 </body>
 </html>

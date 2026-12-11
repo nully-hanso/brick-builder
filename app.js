@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import * as L from './logic.js?v=4'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
+import * as L from './logic.js?v=5'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
 
 const PH = 0.4, STUD_R = 0.3, STUD_H = 0.17, DROP = 6;
 const $ = s => document.querySelector(s);
@@ -340,11 +340,14 @@ function updateStepUI() {
   $('#stepInfo').textContent = `${open ? total + 1 : Math.max(total, 1)}단계 · 블록 ${n}개`;
   show($('#nextStep'), !build.oneStep);
   $('#nextStep').disabled = open || !total;
+  $('#secInfo').textContent = `구간 ${Math.max(1, L.sections(build.bricks).length)}개`;
+  $('#autoSec').disabled = !total;
   $('#undoBtn').disabled = !undoStack.length;
   $('#redoBtn').disabled = !redoStack.length;
 }
 $('#oneStep').onchange = e => commit(() => { build.oneStep = e.target.checked; build.stepClosed = true; });
 $('#nextStep').onclick = () => commit(() => { build.stepClosed = true; });
+$('#autoSec').onclick = () => commit(() => { build.bricks = L.autoSections(build.bricks); });
 
 let toastTimer;
 function toast(msg) {
@@ -443,7 +446,7 @@ function duplicateSel() {
   const b = build.bricks[selIdx()[0]], fp = L.footprint(getPart(b.partId), b.rot), h = L.heightOf(getPart(b.partId));
   const tries = [[fp.w, 0, 0], [-fp.w, 0, 0], [0, 0, fp.d], [0, 0, -fp.d], [0, h, 0]].map(([dx, dy, dz]) => L.shifted(b, dx, dy, dz));
   const spot = tries.find(c => L.canPlace(build.bricks, c, getPart, build.size)) || tries[0];
-  const { step, ...copy } = spot;
+  const { step, sec, ...copy } = spot;
   curPartId = b.partId; curColor = b.color;
   setTool('place');
   pending = copy; lastHit = null;
@@ -460,12 +463,25 @@ function updateActBar() {
   show(bar, mode === 'editor' && (isPending || isSel));
   bar.classList.toggle('pending', isPending);
   bar.classList.toggle('sel', isSel);
-  bar.querySelector('[data-act="confirm"]').disabled = !pendingOk;
+  $('#ghostBtns [data-act="confirm"]').disabled = !pendingOk;
   bar.querySelector('[data-act="dup"]').disabled = selected.size !== 1;
+  if (isSel) {
+    const s = build.bricks[selIdx()[0]].step, secBtn = bar.querySelector('[data-act="sec"]');
+    const steps = [...new Set(build.bricks.map(b => b.step))].sort((a, b) => a - b);
+    const on = s !== steps[0] && L.sections(build.bricks).some(x => steps[x.start] === s);
+    secBtn.textContent = on ? '구간 나누기 취소' : '여기서 새 구간';
+    secBtn.disabled = s === steps[0]; // the first step always starts section 1
+  }
 }
-$('#actBar').onclick = e => {
+function toggleSec() {
+  const s = build.bricks[selIdx()[0]].step;
+  commit(() => { build.bricks = L.toggleSectionAt(build.bricks, s); });
+  toast(`구간 ${L.sections(build.bricks).length}개`);
+}
+$('#ghostBtns').onclick = $('#actBar').onclick = e => {
   const a = e.target.closest('[data-act]')?.dataset.act;
   if (a === 'confirm') confirmPending();
+  else if (a === 'sec') toggleSec();
   else if (a === 'cancel' || a === 'deselect') escape();
   else if (a === 'delete') deleteSel();
   else if (a === 'rotate') rotateAct();
@@ -768,7 +784,7 @@ function openPlayer() {
   const bricks = L.compactSteps(build.bricks).filter(b => getPart(b.partId));
   if (!bricks.length) return alert('아직 블록이 없어요. 먼저 블록을 놓아 주세요.');
   go('player');
-  controls.enabled = false;
+  controls.enabled = true; // same orbit/pinch/pan camera as the editor
   base.group.visible = false;
   world.clear();
   const pivot = new THREE.Group();
@@ -791,12 +807,24 @@ function openPlayer() {
   const N = L.stepCount(bricks);
   const byStep = Array.from({ length: N }, (_, s) => items.filter(it => it.b.step === s));
   byStep.forEach(list => list.forEach((it, i) => { it.i = i; it.m = list.length; }));
-  P = { items, byStep, N, p: 0, target: null, radius: box.getBoundingSphere(new THREE.Sphere()).radius, shownStep: -1, landed: -1, landedAt: 0 };
+  const secs = L.sections(bricks);
+  // at: last step the playback came to rest on; seen: sections whose "준비" card was already dismissed
+  P = { items, byStep, N, secs, p: 0, target: null, radius: box.getBoundingSphere(new THREE.Sphere()).radius, shownStep: -1, landed: -1, landedAt: 0,
+    at: 0, seen: new Set(), card: null };
   world.rotation.y = 0;
   frameCamera();
-  $('#plAll').innerHTML = '';
-  for (const g of L.groupParts(bricks)) $('#plAll').append(partChip(g));
-  show($('#plStart'), true);
+  const marks = $('#plBar .marks');
+  marks.innerHTML = '';
+  if (secs.length > 1) secs.forEach((sc, i) => {
+    const el = document.createElement('div');
+    el.className = 'sec';
+    el.style.bottom = (sc.start / N * 100) + '%';
+    el.style.height = ((sc.end - sc.start + 1) / N * 100) + '%';
+    el.innerHTML = `<b>${i + 1}</b>`;
+    marks.append(el);
+  });
+  show($('#plStart'), false);
+  goStep(1);
   updatePlayer(0);
 }
 function partChip(g) {
@@ -811,15 +839,26 @@ function partChip(g) {
 function frameCamera() {
   const v = THREE.MathUtils.degToRad(camera.fov), hf = 2 * Math.atan(Math.tan(v / 2) * camera.aspect);
   const dist = Math.max(P.radius, 1.5) / Math.sin(Math.min(v, hf) / 2) * 1.25;
+  controls.target.set(0, 0, 0); // the model is re-centred at the origin by the pivot
   camera.position.set(0, Math.sin(0.55), Math.cos(0.55)).multiplyScalar(dist);
-  camera.lookAt(0, 0, 0);
+  controls.update();
 }
+$('#plFit').onclick = () => frameCamera();
 const easeOut = t => 1 - Math.pow(1 - t, 3);
+const STEP_SECONDS = 1.4; // one step's bricks take this long to drop and land
+const secOf = k => P.secs.findIndex(sc => k - 1 >= sc.start && k - 1 <= sc.end);
 function updatePlayer(dt) {
   if (P.target !== null) {
-    P.p += (P.target - P.p) * (1 - Math.pow(0.86, dt * 60));
-    if (Math.abs(P.target - P.p) < 0.002) { P.p = P.target; P.target = null; }
+    if (Math.abs(P.target - P.p) > 1) P.p = P.target - Math.sign(P.target - P.p); // long jumps: only the last step animates
+    const d = P.target - P.p;
+    P.p += Math.sign(d) * Math.min(Math.abs(d), dt / STEP_SECONDS);
+    if (P.p === P.target) {
+      P.target = null;
+      P.at = P.p;
+      for (const si of P.seen) if (P.secs[si].start + 1 > P.at) P.seen.delete(si); // went back before it: show it again next time
+    }
   }
+  $('#plBar .fill').style.height = $('#plBar .thumb').style.bottom = (P.p / P.N * 100) + '%';
   const p = P.p, cur = Math.ceil(p - 1e-4), f = p - (cur - 1), rounded = Math.round(p), now = performance.now();
   const settled = Math.abs(p - rounded) < 0.003;
   if (settled && P.landed !== rounded) { P.landed = rounded; P.landedAt = now; }
@@ -841,7 +880,7 @@ function updatePlayer(dt) {
   const k = Math.max(1, rounded);
   if (k !== P.shownStep) {
     P.shownStep = k;
-    $('#plCounter').textContent = `${k} / ${P.N}`;
+    $('#plCounter').textContent = (P.secs.length > 1 ? `${secOf(k) + 1}구간 · ` : '') + `${k} / ${P.N}`;
     const need = $('#plNeed');
     need.innerHTML = '<span class="label">이번에 필요한 부품</span>';
     for (const g of L.groupParts(P.byStep[k - 1].map(it => it.b))) need.append(partChip(g));
@@ -849,39 +888,55 @@ function updatePlayer(dt) {
   $('#plPrev').disabled = k <= 1;
   $('#plNext').disabled = k >= P.N;
 }
-const goStep = k => { P.target = Math.min(P.N, Math.max(1, k)); };
-$('#plGo').onclick = () => { show($('#plStart'), false); goStep(1); };
-$('#plPrev').onclick = () => goStep(Math.round(P.target ?? P.p) - 1);
-$('#plNext').onclick = () => goStep(Math.round(P.target ?? P.p) + 1);
+// Moving forward into a section shows its "준비" card first; the step animates after 준비됐어요.
+function goStep(k) {
+  k = Math.min(P.N, Math.max(1, k));
+  const si = secOf(k);
+  if (si >= 0 && P.secs[si].start + 1 > P.at && !P.seen.has(si)) return showSecCard(si, k);
+  P.target = k;
+}
+function showSecCard(si, k) {
+  const sc = P.secs[si];
+  P.card = { si, k };
+  P.target = null;
+  $('#plCardTitle').textContent = P.secs.length > 1 ? `${si + 1}구간: 이 부품을 준비하세요` : '이 부품을 준비하세요';
+  $('#plAll').innerHTML = '';
+  for (const g of L.groupParts(P.items.filter(it => it.b.step >= sc.start && it.b.step <= sc.end).map(it => it.b))) $('#plAll').append(partChip(g));
+  show($('#plStart'), true);
+}
+function closeCard(ready) {
+  const c = P.card;
+  P.card = null;
+  show($('#plStart'), false);
+  if (ready) { P.seen.add(c.si); P.target = c.k; }
+}
+$('#plGo').onclick = () => closeCard(true);
+$('#plPrev').onclick = () => (P.card ? closeCard(false) : goStep(Math.round(P.target ?? P.p) - 1));
+$('#plNext').onclick = () => (P.card ? closeCard(true) : goStep(Math.round(P.target ?? P.p) + 1));
 $('#plEdit').onclick = () => openEditor(build);
 $('#plHome').onclick = () => go('home');
-const playing = () => mode === 'player' && P && $('#plStart').classList.contains('hidden');
-let drag = null;
-view.addEventListener('pointerdown', e => {
-  if (!playing() || drag) return;
-  drag = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: null, p0: P.p, r0: world.rotation.y };
-  P.target = null;
+// 단계 막대: bottom = step 1, the fill grows as the model is built. Drag scrubs, tap jumps.
+const plBar = $('#plBar');
+let barDrag = null;
+const barPos = e => { const r = plBar.querySelector('.track').getBoundingClientRect(); return Math.min(1, Math.max(0, (r.bottom - e.clientY) / r.height)) * P.N; };
+plBar.addEventListener('pointerdown', e => {
+  if (!P || P.card) return;
+  plBar.setPointerCapture(e.pointerId);
+  barDrag = { id: e.pointerId, y0: e.clientY, moved: false };
 });
-view.addEventListener('pointermove', e => {
-  if (!drag || e.pointerId !== drag.id || !playing()) return;
-  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  if (!drag.axis && Math.hypot(dx, dy) > 10) drag.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
-  if (drag.axis === 'y') P.p = Math.min(P.N, Math.max(1, drag.p0 - dy / 140));
-  if (drag.axis === 'x') world.rotation.y = drag.r0 + dx * 0.01;
+plBar.addEventListener('pointermove', e => {
+  if (!barDrag || e.pointerId !== barDrag.id) return;
+  if (Math.abs(e.clientY - barDrag.y0) > 8) barDrag.moved = true;
+  if (barDrag.moved) { P.target = null; P.p = Math.min(P.N, Math.max(1, barPos(e))); }
 });
-addEventListener('pointerup', e => {
-  if (drag && e.pointerId === drag.id) { drag = null; if (playing()) goStep(Math.round(P.p)); }
-});
-addEventListener('pointercancel', e => { if (drag && e.pointerId === drag.id) { drag = null; if (playing()) goStep(Math.round(P.p)); } });
-let wheelTimer;
-view.addEventListener('wheel', e => {
-  if (!playing()) return;
-  e.preventDefault();
-  P.target = null;
-  P.p = Math.min(P.N, Math.max(1, P.p + e.deltaY / 250));
-  clearTimeout(wheelTimer);
-  wheelTimer = setTimeout(() => goStep(Math.round(P.p)), 160);
-}, { passive: false });
+function barEnd(e) {
+  if (!barDrag || e.pointerId !== barDrag.id) return;
+  const moved = barDrag.moved;
+  barDrag = null;
+  goStep(moved ? Math.round(P.p) : Math.ceil(barPos(e)));
+}
+plBar.addEventListener('pointerup', barEnd);
+plBar.addEventListener('pointercancel', barEnd);
 
 // ---------- loop ----------
 function resize() {
@@ -897,12 +952,35 @@ function resize() {
 }
 addEventListener('resize', resize);
 resize();
+// ✓/✕ float to the right of the pending ghost (left if no room), kept inside the free stage area
+const gBox = new THREE.Box3(), gV = new THREE.Vector3();
+function placeGhostBtns() {
+  const el = $('#ghostBtns'), on = mode === 'editor' && !!pending && ghost.visible;
+  show(el, on);
+  if (!on) return;
+  camera.updateMatrixWorld();
+  gBox.setFromObject(ghost);
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (let i = 0; i < 8; i++) {
+    gV.set(i & 1 ? gBox.max.x : gBox.min.x, i & 2 ? gBox.max.y : gBox.min.y, i & 4 ? gBox.max.z : gBox.min.z).project(camera);
+    const sx = (gV.x + 1) / 2 * innerWidth, sy = (1 - gV.y) / 2 * innerHeight;
+    x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy);
+  }
+  const st = $('#editor .stage').getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight, gap = 14;
+  const act = $('#actBar'), bottom = act.classList.contains('hidden') ? st.bottom : Math.min(st.bottom, act.getBoundingClientRect().top);
+  let x = x1 + gap;
+  if (x + w > st.right - 8 && x0 - gap - w >= st.left + 8) x = x0 - gap - w;
+  x = Math.min(Math.max(x, st.left + 8), st.right - 8 - w);
+  const y = Math.min(Math.max((y0 + y1) / 2 - h / 2, st.top + 8), bottom - 8 - h);
+  el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+}
 let lastT = performance.now();
 renderer.setAnimationLoop(t => {
   const dt = Math.min(0.1, (t - lastT) / 1000);
   lastT = t;
-  if (mode === 'editor') controls.update();
+  if (mode === 'editor' || mode === 'player') controls.update();
   if (mode === 'player' && P) updatePlayer(dt);
+  placeGhostBtns();
   if (mode === 'editor' || mode === 'player') renderer.render(scene, camera);
 });
 go('home');

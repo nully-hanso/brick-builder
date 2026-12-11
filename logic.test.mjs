@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { BUILTIN_PARTS, footprint, buildOccupancy, overlaps, isSupported, canPlace, compactSteps, stepCount,
   defaultName, nearestColorName, snapFromHit, groupParts,
-  shifted, rotatedInPlace, validMove, viewAxes } from './logic.js';
+  shifted, rotatedInPlace, validMove, viewAxes, sections, autoSections, toggleSectionAt } from './logic.js';
 
 const parts = Object.fromEntries(BUILTIN_PARTS.map(p => [p.id, p]));
 const get = id => parts[id];
@@ -63,5 +63,22 @@ assert.ok(validMove([long], [0], [rotatedInPlace(long)], get, 16), 'rotate in pl
 assert.ok(!validMove([long, C], [0], [rotatedInPlace(long)], get, 16), 'rotate into neighbour refused');
 assert.deepEqual(viewAxes(0, -1), { up: [0, -1], right: [1, 0] });
 assert.deepEqual(viewAxes(0.9, 0.2), { up: [1, 0], right: [0, 1] });
+
+// sections
+const run = n => Array.from({ length: n }, (_, i) => b('brick-1x1', i % 16, 0, 0, 0, i));
+assert.deepEqual(sections([]), []);
+assert.deepEqual(sections(run(8)), [{ start: 0, end: 7 }]);
+assert.deepEqual(sections(run(23)), [{ start: 0, end: 9 }, { start: 10, end: 19 }, { start: 20, end: 22 }], 'auto: every 10 steps');
+const flagged = run(12).map(x => (x.step === 4 ? { ...x, sec: true } : x));
+assert.deepEqual(sections(flagged), [{ start: 0, end: 3 }, { start: 4, end: 11 }], 'manual flag turns auto off');
+assert.deepEqual(sections(compactSteps(flagged.filter(x => x.step !== 2))), [{ start: 0, end: 2 }, { start: 3, end: 10 }], 'flag survives deleting another step');
+const auto = autoSections(flagged);
+assert.deepEqual(sections(auto), [{ start: 0, end: 9 }, { start: 10, end: 11 }], 'auto re-applies, clearing manual flags');
+assert.equal(auto.filter(x => x.sec).length, 2);
+const t = toggleSectionAt(run(23), 5);
+assert.deepEqual(sections(t).map(s => s.start), [0, 5, 10, 20], 'toggle keeps current auto sections');
+assert.deepEqual(sections(toggleSectionAt(t, 10)).map(s => s.start), [0, 5, 20], 'toggle off');
+assert.deepEqual(sections(toggleSectionAt(run(5), 0)), [{ start: 0, end: 4 }], 'first step always starts section 1');
+assert.equal(toggleSectionAt(t, 10).length, 23);
 
 console.log('logic tests passed');
