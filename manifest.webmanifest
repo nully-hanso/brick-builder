@@ -1,0 +1,11 @@
+{
+  "name": "블록 조립",
+  "short_name": "블록 조립",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#eef2f6",
+  "theme_color": "#eef2f6"
+}

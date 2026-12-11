@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="블록 조립">
+<meta name="theme-color" content="#eef2f6">
+<link rel="manifest" href="manifest.webmanifest">
+<title>블록 조립</title>
+<link rel="stylesheet" href="style.css?v=4">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.185.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.185.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="view"></div>
+
+<section id="home" class="screen page">
+  <header class="pagehead"><h1>블록 조립</h1></header>
+  <p class="hint">홈 화면에 추가하면 데이터가 더 안전하게 보관돼요</p>
+  <div class="row">
+    <button id="newBtn" class="big primary">＋ 새로 만들기</button>
+    <span id="newSize" class="seg hidden">
+      <span>바닥판</span>
+      <button data-size="16">16×16</button>
+      <button data-size="32" class="on">32×32</button>
+      <button id="newGo" class="primary">만들기</button>
+    </span>
+  </div>
+  <div id="buildList"></div>
+  <div class="row footer">
+    <button id="exportBtn">백업 내보내기</button>
+    <label class="btn">백업 불러오기<input id="importFile" type="file" accept="application/json,.json" hidden></label>
+  </div>
+</section>
+
+<section id="editor" class="screen overlay hidden">
+  <header class="topbar">
+    <button id="edHome">← 홈</button>
+    <span id="edName" class="title"></span>
+    <span id="stepInfo" class="pill"></span>
+    <button id="edPlay" class="primary">조립 보기 ▶</button>
+    <button id="helpBtn" aria-label="조작 안내">☰</button>
+  </header>
+  <div id="helpPop" class="hidden">
+    <b>조작 안내</b>
+    <p>한 손가락 끌기: 돌리기</p>
+    <p>두 손가락: 확대·축소, 움직이기</p>
+    <p>톡: 블록 선택 / 놓을 자리 정하기</p>
+    <p>선택한 블록을 끌면 옮겨져요</p>
+  </div>
+  <nav id="tools">
+    <button data-tool="select"><b>☝</b>선택</button>
+    <button data-tool="place" class="on"><b>＋</b>놓기</button>
+    <button id="fitBtn"><b>⤢</b>화면 맞춤</button>
+    <button id="undoBtn"><b>↶</b>되돌리기</button>
+    <button id="redoBtn"><b>↷</b>다시하기</button>
+  </nav>
+  <div class="stage"></div>
+  <div id="stepsBar">
+    <label class="toggle"><input id="oneStep" type="checkbox" checked> 블록 하나 = 한 단계</label>
+    <button id="nextStep" class="primary big hidden">다음 단계 →</button>
+  </div>
+  <div id="actBar" class="hidden">
+    <button data-act="confirm" class="primary big only-pending">놓기 ✓</button>
+    <button data-act="cancel" class="big only-pending">취소 ✕</button>
+    <button data-act="delete" class="danger only-sel">지우기</button>
+    <button data-act="rotate">⟳ 회전</button>
+    <button data-act="dup" class="only-sel">복제</button>
+    <button data-act="left" aria-label="왼쪽">←</button>
+    <button data-act="right" aria-label="오른쪽">→</button>
+    <button data-act="up" aria-label="뒤로">↑</button>
+    <button data-act="down" aria-label="앞으로">↓</button>
+    <button data-act="raise">한 층 위</button>
+    <button data-act="lower">한 층 아래</button>
+    <button data-act="deselect" class="only-sel">선택 해제</button>
+  </div>
+  <div id="toast" class="hidden"></div>
+  <aside id="palette">
+    <button id="palToggle" class="palhead">부품 고르기 ▾</button>
+    <div class="palbody">
+      <div class="tabs">
+        <button data-tab="brick" class="on">브릭</button>
+        <button data-tab="plate">플레이트</button>
+        <button data-tab="tile">타일·경사</button>
+        <button data-tab="mine">내 부품</button>
+      </div>
+      <div id="partGrid"></div>
+      <div id="colorRow"></div>
+    </div>
+  </aside>
+</section>
+
+<section id="register" class="screen page hidden">
+  <header class="pagehead"><button id="regBack">← 돌아가기</button><h2 id="regTitle">사진으로 부품 등록</h2></header>
+  <label class="btn big">📷 사진 찍기<input id="regFile" type="file" accept="image/*" capture="environment" hidden></label>
+  <div class="photo"><canvas id="regCanvas" width="10" height="10"></canvas></div>
+  <p class="hint">사진에서 블록 색이 보이는 곳을 톡 눌러 주세요 (다시 누르면 바뀌어요)</p>
+  <div class="row"><span>색</span><span id="regSwatch" class="swatch"></span><span id="regColorName"></span></div>
+  <div class="row seg" id="regKind">
+    <button data-kind="brick" class="on">브릭</button><button data-kind="plate">플레이트</button>
+    <button data-kind="tile">타일</button><button data-kind="slope">경사</button><button data-kind="box">기타</button>
+  </div>
+  <div class="row">
+    <span class="stepper" data-k="w">가로 <button>−</button><b>2</b><button>＋</button></span>
+    <span class="stepper" data-k="d">세로 <button>−</button><b>4</b><button>＋</button></span>
+    <span class="stepper hidden" data-k="h">높이(플레이트) <button>−</button><b>3</b><button>＋</button></span>
+  </div>
+  <div class="row"><span>이름</span><input id="regName" maxlength="40"></div>
+  <div class="row">
+    <button id="regSave" class="big primary">저장</button>
+    <button id="regDelete" class="big danger hidden">삭제</button>
+  </div>
+</section>
+
+<section id="player" class="screen overlay hidden">
+  <header class="topbar">
+    <button id="plEdit">← 편집으로 돌아가기</button>
+    <button id="plHome">홈</button>
+    <span id="plCounter" class="counter"></span>
+  </header>
+  <div id="plNeed" class="need"></div>
+  <div class="stage"></div>
+  <div class="plnav">
+    <button id="plPrev" class="navbtn">◀</button>
+    <span class="hint">위아래로 밀면 단계가 바뀌고, 옆으로 밀면 돌아가요</span>
+    <button id="plNext" class="navbtn">▶</button>
+  </div>
+  <div id="plStart" class="startcard">
+    <h2>전체 부품</h2>
+    <div id="plAll" class="partlist"></div>
+    <button id="plGo" class="big primary">시작</button>
+  </div>
+</section>
+
+<div id="warn" class="hidden"><span></span><button id="warnClose">닫기</button></div>
+
+<script type="module" src="app.js?v=4"></script>
+</body>
+</html>
