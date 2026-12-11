@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#eef2f6">
 <link rel="manifest" href="manifest.webmanifest">
 <title>블록 조립</title>
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.185.0/build/three.module.js",
@@ -185,7 +185,19 @@
   <div id="impPick">
     <p class="hint">설명서를 한 쪽씩 찍거나 골라 주세요. 여러 장을 한 번에 골라도 돼요.</p>
     <label class="btn big primary">📷 사진 고르기<input id="impFile" type="file" accept="image/*" multiple hidden></label>
+    <label class="btn big">📄 PDF 불러오기<input id="impPdfFile" type="file" accept="application/pdf,.pdf" hidden></label>
+    <p id="impLoading" class="hint hidden">PDF를 여는 중이에요… 잠시만요</p>
     <p class="hint">사진은 3D 설명서를 만드는 동안만 이 기기에 보관돼요. 아이 화면에는 나오지 않아요.</p>
+  </div>
+  <div id="impPdf" class="hidden">
+    <div class="row">
+      <button id="impPdfAll">전체 선택</button>
+      <button id="impPdfNone">선택 해제</button>
+      <span id="impPdfN" class="pill"></span>
+      <button id="impPdfNext" class="big primary">다음</button>
+    </div>
+    <p class="hint">쓸 페이지만 골라 주세요. 표지·광고 페이지는 톡 눌러 빼면 돼요.</p>
+    <div id="impPdfGrid"></div>
   </div>
   <div id="impStraightBar" class="row hidden">
     <span class="hint">파란 동그라미 네 개를 종이 모서리에 맞춰 주세요</span>
@@ -198,6 +210,7 @@
       <button id="impRot">⟳ 90° 돌리기</button>
       <button id="impRedo">← 다시 펴기</button>
       <button id="impWhole">한 장 통째로</button>
+      <button id="impSkip">이 페이지 건너뛰기</button>
       <button id="impDel" class="danger" disabled>네모 지우기</button>
       <button id="impDone" class="big primary">완료</button>
     </div>
@@ -241,6 +254,6 @@
 
 <div id="warn" class="hidden"><span></span><button id="warnClose">닫기</button></div>
 
-<script type="module" src="app.js?v=7"></script>
+<script type="module" src="app.js?v=8"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import * as L from './logic.js?v=7'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
+import * as L from './logic.js?v=8'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
 
 const PH = 0.4, STUD_R = 0.3, STUD_H = 0.17, DROP = 6;
 const $ = s => document.querySelector(s);
@@ -1275,25 +1275,31 @@ function renderManager() {
 }
 
 // ---------- 설명서 사진: import (one page at a time: straighten → clean up → cut into steps) ----------
-const imp = { files: [], total: 0, src: null, corners: null, page: null, view: null, rects: [], sel: -1, firstNew: 0, stage: 'pick' };
+const imp = { files: [], total: 0, pdf: null, src: null, corners: null, page: null, view: null, rects: [], sel: -1, firstNew: 0, stage: 'pick' };
 const impCanvas = $('#impCanvas');
 const canvasOf = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
 function openPhotoImport() {
-  Object.assign(imp, { files: [], total: 0, src: null, page: null, view: null, rects: [], sel: -1, firstNew: build.photoSteps?.length || 0 });
+  Object.assign(imp, { files: [], total: 0, pdf: null, src: null, page: null, view: null, rects: [], sel: -1, firstNew: build.photoSteps?.length || 0 });
+  $('#impAuto').checked = true;
   impStage('pick');
   go('photoImp');
 }
 function impStage(st) {
   imp.stage = st;
   show($('#impPick'), st === 'pick');
+  show($('#impPdf'), st === 'pdf');
+  show($('#impRedo'), !imp.pdf); // PDF pages are already flat: no straighten step
   show($('#impStraightBar'), st === 'straight');
   show($('#impCutBar'), st === 'cut');
-  show($('#impWrap'), st !== 'pick');
+  show($('#impWrap'), st !== 'pick' && st !== 'pdf');
   show($('#impHandles'), st === 'straight');
   show($('#impRects'), st === 'cut');
-  show($('#impCount'), st !== 'pick');
+  show($('#impCount'), st !== 'pick' && st !== 'pdf');
 }
 function closeImport() {
+  imp.pdf?.doc.destroy();
+  imp.pdf = null;
+  $('#impPdfGrid').innerHTML = '';
   if ((build.photoSteps?.length || 0) > imp.firstNew) { build.photoAt = imp.firstNew; photoFold = false; persist(); }
   openEditor(build);
 }
@@ -1305,6 +1311,7 @@ $('#impFile').onchange = e => {
   nextFile();
 };
 async function nextFile() {
+  if (imp.pdf) return nextPdfPage();
   const f = imp.files.shift();
   if (!f) return closeImport();
   $('#impCount').textContent = `사진 ${imp.total - imp.files.length} / ${imp.total}`;
@@ -1319,6 +1326,96 @@ async function nextFile() {
   impStage('straight');
   drawStraight();
 }
+
+// PDF 불러오기: pdf.js is loaded from the CDN only when a PDF is picked. Pages are rendered one at a time
+// (thumbnails sequentially, then each chosen page at ~1800px) so a 100-page manual fits in iPad Safari memory.
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+let pdfjs = null;
+$('#impPdfFile').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  show($('#impLoading'), true);
+  try {
+    if (!pdfjs) {
+      const m = await import(PDFJS + 'pdf.min.mjs');
+      m.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs';
+      pdfjs = m;
+    }
+  } catch { show($('#impLoading'), false); return warn('PDF 도구를 불러오지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요.'); }
+  let doc;
+  try { doc = await pdfjs.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise; }
+  catch (err) {
+    return warn(err?.name === 'PasswordException' ? '암호가 걸린 PDF는 열 수 없어요. 암호 없는 PDF를 골라 주세요.' : 'PDF를 열지 못했어요. 파일이 망가졌거나 PDF가 아닐 수 있어요.');
+  } finally { show($('#impLoading'), false); }
+  if (imp.stage !== 'pick') return doc.destroy(); // left the screen while loading
+  imp.pdf = { doc, sel: new Set(Array.from({ length: doc.numPages }, (_, i) => i + 1)), pages: [] }; // all pages selected; parent taps covers/ads off
+  const grid = $('#impPdfGrid');
+  grid.innerHTML = '';
+  for (let n = 1; n <= doc.numPages; n++) {
+    const el = document.createElement('button');
+    el.className = 'pg on';
+    el.dataset.n = n;
+    el.innerHTML = `<i></i><b>${n}</b>`;
+    grid.append(el);
+  }
+  pdfCount();
+  impStage('pdf');
+  const me = imp.pdf;
+  for (let n = 1; n <= doc.numPages; n++) {
+    if (imp.pdf !== me || imp.stage !== 'pdf') return;
+    try { grid.children[n - 1].firstChild.replaceWith(await renderPdfPage(n, 240)); } catch { /* keep the blank tile */ }
+  }
+};
+async function renderPdfPage(n, long) {
+  const page = await imp.pdf.doc.getPage(n), v1 = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: long / Math.max(v1.width, v1.height) });
+  const c = canvasOf(Math.round(vp.width), Math.round(vp.height));
+  await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+  page.cleanup();
+  return c;
+}
+function pdfCount() {
+  const k = imp.pdf.sel.size;
+  $('#impPdfN').textContent = `${k} / ${imp.pdf.doc.numPages}쪽 골랐어요`;
+  $('#impPdfNext').disabled = !k;
+}
+$('#impPdfGrid').onclick = e => {
+  const el = e.target.closest('.pg');
+  if (!el) return;
+  const n = +el.dataset.n, sel = imp.pdf.sel;
+  sel.has(n) ? sel.delete(n) : sel.add(n);
+  el.classList.toggle('on', sel.has(n));
+  pdfCount();
+};
+const pdfSelectAll = on => {
+  imp.pdf.sel = new Set(on ? Array.from({ length: imp.pdf.doc.numPages }, (_, i) => i + 1) : []);
+  $('#impPdfGrid').querySelectorAll('.pg').forEach(el => el.classList.toggle('on', on));
+  pdfCount();
+};
+$('#impPdfAll').onclick = () => pdfSelectAll(true);
+$('#impPdfNone').onclick = () => pdfSelectAll(false);
+$('#impPdfNext').onclick = () => {
+  imp.pdf.pages = [...imp.pdf.sel].sort((a, b) => a - b);
+  imp.total = imp.pdf.pages.length;
+  $('#impPdfGrid').innerHTML = ''; // drop thumbnails
+  $('#impPdfN').textContent = '페이지를 여는 중이에요…';
+  $('#impPdfNext').disabled = true;
+  $('#impAuto').checked = false; // clean digital art: no auto-correct by default
+  nextPdfPage();
+};
+async function nextPdfPage() {
+  const n = imp.pdf.pages.shift();
+  if (!n) return closeImport();
+  $('#impCount').textContent = `페이지 ${imp.total - imp.pdf.pages.length} / ${imp.total}`;
+  for (const c of [imp.page, imp.view]) if (c) c.width = c.height = 0; // free the last page now, not at GC time
+  imp.page = imp.view = null;
+  let c;
+  try { c = await renderPdfPage(n, 1800); } catch { warn(`${n}쪽을 그리지 못했어요. 다음 페이지로 넘어갈게요.`); return nextPdfPage(); }
+  if (!imp.pdf) return; // left while rendering
+  toCut(c);
+}
+$('#impSkip').onclick = () => nextFile();
 function fitImp() { // canvas CSS size: fit the page width and the screen height below the bars
   if (imp.stage === 'pick') return;
   const c = impCanvas, maxW = $('#photoImp').clientWidth - 48 - 48, maxH = innerHeight - ($('#impWrap').getBoundingClientRect().top + $('#photoImp').scrollTop) - 48;
