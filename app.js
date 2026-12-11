@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import * as L from './logic.js?v=6'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
+import * as L from './logic.js?v=7'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
 
 const PH = 0.4, STUD_R = 0.3, STUD_H = 0.17, DROP = 6;
 const $ = s => document.querySelector(s);
@@ -24,6 +24,39 @@ function persist() {
 }
 function warn(msg) { $('#warn span').textContent = msg; show($('#warn'), true); }
 $('#warnClose').onclick = () => show($('#warn'), false);
+
+// 설명서 사진 images: IndexedDB 'brickBuilder' / store 'photos', key = id, value = JPEG Blob (localStorage is too small).
+// build.photoSteps = [{id}] (in localStorage with the build) lists them in step order.
+let idbOpen = null;
+const idb = () => (idbOpen ||= new Promise((ok, no) => {
+  const r = indexedDB.open('brickBuilder', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('photos');
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => no(r.error);
+}).catch(e => { idbOpen = null; throw e; }));
+async function photoTx(write, fn) {
+  const db = await idb();
+  return new Promise((ok, no) => {
+    const t = db.transaction('photos', write ? 'readwrite' : 'readonly'), r = fn(t.objectStore('photos'));
+    t.oncomplete = () => ok(r?.result);
+    t.onerror = t.onabort = () => no(t.error);
+  });
+}
+const photoPut = list => photoTx(true, st => list.forEach(([id, blob]) => st.put(blob, id)));
+const photoGet = id => photoTx(false, st => st.get(id));
+const photoUrls = new Map(); // id → object URL
+async function photoUrl(id) {
+  if (!photoUrls.has(id)) {
+    const blob = await photoGet(id).catch(() => null);
+    if (!blob) return null;
+    photoUrls.set(id, URL.createObjectURL(blob));
+  }
+  return photoUrls.get(id);
+}
+function dropPhotos(ids = []) {
+  ids.forEach(id => { URL.revokeObjectURL(photoUrls.get(id)); photoUrls.delete(id); });
+  if (ids.length) photoTx(true, st => ids.forEach(id => st.delete(id))).catch(() => warn('사진 파일을 다 지우지 못했어요. (작품은 그대로예요)'));
+}
 
 const builtin = new Map(L.BUILTIN_PARTS.map(p => [p.id, p]));
 const getPart = id => builtin.get(id) || data.parts.find(p => p.id === id);
@@ -188,7 +221,7 @@ let mode = 'home';
 function go(m) {
   if (m === 'home' && !unlocked) m = 'kids'; // the grown-up screens need the PIN first
   mode = m;
-  for (const s of ['kids', 'home', 'editor', 'register', 'player']) show($('#' + s), s === m);
+  for (const s of ['kids', 'home', 'editor', 'register', 'player', 'photoImp']) show($('#' + s), s === m);
   if (m === 'kids') renderKids();
   ghost.visible = false;
   if (m === 'home') renderHome();
@@ -304,6 +337,7 @@ function renderHome() {
       }
       if (a === 'del' && confirm(`"${b.name}"을(를) 삭제할까요? 되돌릴 수 없어요.`)) {
         data.builds = data.builds.filter(x => x !== b); persist(); renderHome();
+        dropPhotos(b.photoSteps?.map(x => x.id));
       }
     };
     list.append(el);
@@ -324,7 +358,9 @@ $('#newGo').onclick = () => {
 };
 
 $('#exportBtn').onclick = () => {
-  const blob = new Blob([JSON.stringify({ app: 'brick-builder', version: 1, exported: new Date().toISOString(), ...data })], { type: 'application/json' });
+  // 설명서 사진 are a temporary building aid kept only on this device: backups leave them out
+  const builds = data.builds.map(({ photoSteps, photoAt, ...b }) => b);
+  const blob = new Blob([JSON.stringify({ app: 'brick-builder', version: 1, exported: new Date().toISOString(), ...data, builds })], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `블록조립-백업-${new Date().toISOString().slice(0, 10)}.json`;
@@ -347,11 +383,16 @@ $('#importFile').onchange = async e => {
   for (const c of Array.isArray(inc.colors) ? inc.colors : []) {
     if (/^#[0-9a-f]{6}$/i.test(c?.hex) && !allColors().some(x => x.hex === c.hex)) data.colors.push({ hex: c.hex, name: String(c.name || '내 색') });
   }
+  const objs = v => (Array.isArray(v) ? v.filter(x => x && typeof x.id === 'string') : []);
+  const usedPhotos = new Set(data.builds.flatMap(x => (x.photoSteps || []).map(p => p.id)));
   for (const b of builds) {
     const dup = data.builds.some(x => x.id === b.id);
-    const objs = v => (Array.isArray(v) ? v.filter(x => x && typeof x.id === 'string') : []);
     const refs = L.pruneRefs(b.bricks.filter(validBrick), objs(b.groups), objs(b.links));
-    data.builds.push({ ...b, id: dup ? uid() : b.id || uid(), name: dup ? b.name + ' (불러옴)' : b.name, ...refs, updated: b.updated || Date.now() });
+    const photoSteps = []; // only photos still on this device and not used by another build
+    for (const p of objs(b.photoSteps)) if (!usedPhotos.has(p.id) && await photoGet(p.id).catch(() => null)) { usedPhotos.add(p.id); photoSteps.push({ id: p.id }); }
+    const { photoSteps: _, photoAt, ...rest } = b;
+    data.builds.push({ ...rest, id: dup ? uid() : b.id || uid(), name: dup ? b.name + ' (불러옴)' : b.name, ...refs,
+      ...(photoSteps.length ? { photoSteps } : { bricks: L.compactSteps(refs.bricks) }), updated: b.updated || Date.now() });
   }
   persist();
   renderHome();
@@ -369,7 +410,9 @@ function openEditor(b) {
   if (build !== b) { undoStack = []; redoStack = []; }
   build = b;
   b.groups ||= []; b.links ||= [];
-  pending = null; selected = new Set(); viewStep = null;
+  pending = null; selected = new Set();
+  if (photoMode()) b.photoAt = Math.min(b.photoAt || 0, b.photoSteps.length - 1);
+  viewStep = photoMode() ? b.photoAt + 1 : null; // photo mode previews up to the shown photo's step
   makeBaseplate(b.size).group.visible = true;
   controls.enabled = true;
   $('#edName').textContent = b.name;
@@ -379,7 +422,7 @@ function openEditor(b) {
   fitView(true);
   updateStepUI();
   renderPalette();
-  resize();
+  renderPhotoPane(); // also calls resize()
 }
 const selHaloMat = new THREE.MeshBasicMaterial({ color: '#00b7ff', side: THREE.BackSide, transparent: true, depthWrite: false });
 const stepHaloMat = new THREE.MeshBasicMaterial({ color: '#ffd23f', side: THREE.BackSide, transparent: true, depthWrite: false });
@@ -441,8 +484,12 @@ function commit(fn) {
 }
 function afterChange() {
   Object.assign(build, L.pruneRefs(build.bricks, build.groups, build.links)); // drops emptied groups/links
-  build.bricks = L.compactSteps(build.bricks); // keeps order and length, so selected indices stay valid
-  if (viewStep !== null && viewStep >= L.stepCount(build.bricks)) viewStep = null;
+  // Photo mode: brick step k-1 belongs to photo k, so steps are NOT compacted (an empty photo step must keep its number);
+  // they are compacted once the photos are gone (finishPhotos / last photo deleted).
+  if (!photoMode()) {
+    build.bricks = L.compactSteps(build.bricks); // keeps order and length, so selected indices stay valid
+    if (viewStep !== null && viewStep >= L.stepCount(build.bricks)) viewStep = null;
+  }
   build.updated = Date.now();
   persist();
   syncWorld();
@@ -466,7 +513,9 @@ function updateStepUI() {
   const open = !build.oneStep && build.stepClosed && total > 0;
   const n = open ? 0 : build.bricks.filter(b => b.step === last).length;
   $('#stepInfo').textContent = `${open ? total + 1 : Math.max(total, 1)}단계 · 블록 ${n}개`;
-  show($('#nextStep'), !build.oneStep);
+  const pm = photoMode();
+  show($('#nextStep'), !build.oneStep && !pm);
+  show($('#oneStep').parentElement, !pm); // photo mode: every brick goes into the shown photo's step
   $('#nextStep').disabled = open || !total;
   $('#secInfo').textContent = `구간 ${Math.max(1, L.sections(build.bricks).length)}개`;
   $('#autoSec').disabled = !total;
@@ -474,15 +523,25 @@ function updateStepUI() {
   const sv = $('#stepView');
   sv.max = Math.max(1, total); sv.value = viewStep ?? total; sv.disabled = total < 2;
   $('#stepViewN').textContent = `${viewStep ?? total}/${total}`;
+  $('#reorderBtn').classList.toggle('dim', pm);
+  if (pm) { // the scrubber walks the photos: photo k previews steps 1..k
+    const k = build.photoAt + 1, N = build.photoSteps.length;
+    $('#stepInfo').textContent = `${k}단계 · 블록 ${build.bricks.filter(b => b.step === k - 1).length}개`;
+    sv.max = N; sv.value = k; sv.disabled = N < 2;
+    $('#stepViewN').textContent = `${k}/${N}`;
+  }
   $('#undoBtn').disabled = !undoStack.length;
   $('#redoBtn').disabled = !redoStack.length;
 }
 $('#oneStep').onchange = e => commit(() => { build.oneStep = e.target.checked; build.stepClosed = true; });
 $('#nextStep').onclick = () => commit(() => { build.stepClosed = true; });
 $('#autoSec').onclick = () => commit(() => { build.bricks = L.autoSections(build.bricks); });
-$('#reorderBtn').onclick = () => { commit(() => { build.bricks = L.reorderBottomUp(build.bricks, getPart, build.size); }); toast('순서를 다시 정했어요'); };
+$('#reorderBtn').onclick = () => {
+  if (photoMode()) return toast('사진 설명서를 쓰는 동안은 쓸 수 없어요 (사진 순서대로 단계가 정해져요)');
+  commit(() => { build.bricks = L.reorderBottomUp(build.bricks, getPart, build.size); }); toast('순서를 다시 정했어요'); };
 $('#stepView').oninput = e => {
   const v = +e.target.value;
+  if (photoMode()) return setPhoto(v - 1);
   viewStep = v >= L.stepCount(build.bricks) ? null : v;
   syncWorld();
   updateStepUI();
@@ -553,8 +612,9 @@ function pendingPartChanged() { // part/color picked while a ghost is waiting
 function confirmPending() {
   if (!pending || !pendingOk) return;
   const last = lastStep(), c = pending;
-  const step = build.oneStep || build.stepClosed || last < 0 ? last + 1 : last;
-  pending = null; lastHit = null; viewStep = null; // placing always shows the whole build again
+  const step = photoMode() ? build.photoAt : build.oneStep || build.stepClosed || last < 0 ? last + 1 : last;
+  pending = null; lastHit = null;
+  if (!photoMode()) viewStep = null; // placing always shows the whole build again (photo mode keeps its preview)
   commit(() => { build.bricks.push({ ...c, step }); build.stepClosed = false; });
 }
 
@@ -590,7 +650,8 @@ function placeCopies(copies, groups, tries, failMsg) {
   const spot = tries.map(([dx, dy, dz]) => copies.map(c => L.shifted(c, dx, dy, dz)))
     .find(mv => mv.every((m, j) => L.canPlace(build.bricks.concat(mv.filter((_, k) => k !== j)), m, getPart, build.size)));
   if (!spot) return toast(failMsg);
-  const last = lastStep(), steps = new Map([...new Set(spot.map(b => b.step))].sort((a, b) => a - b).map((s, k) => [s, last + 1 + k]));
+  const last = lastStep(), steps = new Map([...new Set(spot.map(b => b.step))].sort((a, b) => a - b)
+    .map((s, k) => [s, photoMode() ? build.photoAt : last + 1 + k])); // photo mode: copies join the shown photo's step
   const n = build.bricks.length;
   selected = new Set(spot.map((_, k) => n + k));
   commit(() => {
@@ -644,7 +705,7 @@ function updateActBar() {
     show(bar.querySelector('[data-act="unlink"]'), sel.some(b => b.link));
     const ss = sel.map(b => b.step), lo = Math.min(...ss) + 1, hi = Math.max(...ss) + 1;
     $('#selStep').textContent = lo === hi ? `단계 ${lo}` : `단계 ${lo}–${hi}`;
-    show(bar.querySelector('[data-act="stepSplit"]'), [...new Set(ss)].some(s => build.bricks.filter(b => b.step === s).length > 1));
+    show(bar.querySelector('[data-act="stepSplit"]'), !photoMode() && [...new Set(ss)].some(s => build.bricks.filter(b => b.step === s).length > 1));
     const s = build.bricks[selIdx()[0]].step, secBtn = bar.querySelector('[data-act="sec"]');
     const steps = [...new Set(build.bricks.map(b => b.step))].sort((a, b) => a - b);
     const on = s !== steps[0] && L.sections(build.bricks).some(x => steps[x.start] === s);
@@ -667,8 +728,10 @@ $('#ghostBtns').onclick = $('#actBar').onclick = e => {
   else if (a === 'dup') duplicateSel();
   else if (a === 'mirrorLR' || a === 'mirrorFB') mirrorSel(a === 'mirrorLR' ? 'lr' : 'fb');
   else if (a === 'group') groupSel();
-  else if (a === 'stepEarlier') stepAct((bs, ix) => L.moveSteps(bs, ix, -1), '더 앞으로 갈 수 없어요');
-  else if (a === 'stepLater') stepAct((bs, ix) => L.moveSteps(bs, ix, 1), '더 뒤로 갈 수 없어요');
+  else if (a === 'stepEarlier' || a === 'stepLater') { // photo mode: whole steps only, so bricks move to the next/previous photo
+    const d = a === 'stepEarlier' ? -1 : 1, msg = d < 0 ? '더 앞으로 갈 수 없어요' : '더 뒤로 갈 수 없어요';
+    stepAct((bs, ix) => (photoMode() ? L.shiftSteps(bs, ix, d, build.photoSteps.length - 1) : L.moveSteps(bs, ix, d)), msg);
+  }
   else if (a === 'stepMerge') stepAct(L.mergePrev, '앞 단계가 없어요');
   else if (a === 'stepSplit') stepAct(L.splitSteps, '');
   else if (a === 'link') linkSel();
@@ -693,8 +756,11 @@ function leaveEditor() {
   if (!build) return;
   // capture a thumbnail right after rendering (no preserveDrawingBuffer needed)
   pending = null; selected = new Set();
+  const vs = viewStep;
+  viewStep = null; // thumbnail shows the whole build, not the photo-step preview
   syncWorld();
   renderer.render(scene, camera);
+  viewStep = vs;
   const src = renderer.domElement, c = document.createElement('canvas');
   c.width = 320; c.height = 240;
   const s = Math.min(src.width / 4, src.height / 3);
@@ -1083,11 +1149,343 @@ $('#regDelete').onclick = () => {
     : `"${p.name}"을(를) 삭제할까요?`;
   if (!confirm(msg)) return;
   data.parts = data.parts.filter(x => x !== p);
-  for (const b of used) b.bricks = L.compactSteps(b.bricks.filter(x => x.partId !== p.id));
+  for (const b of used) { b.bricks = b.bricks.filter(x => x.partId !== p.id); if (!b.photoSteps?.length) b.bricks = L.compactSteps(b.bricks); }
   persist();
   if (curPartId === p.id) curPartId = 'brick-2x4';
   build ? openEditor(build) : go('home');
 };
+
+// ---------- 설명서 사진: pane beside the 3D view (photo step k ↔ brick step k-1) ----------
+// Photos are a temporary aid for the grown-up only: the player never shows them. Photo add/delete/reorder are not undo steps.
+// later: parts recommendation from a photo can hang off build.photoSteps[i] (e.g. {id, parts}).
+const photoMode = () => !!build?.photoSteps?.length;
+let photoFold = false;
+function setPhoto(i) {
+  build.photoAt = Math.max(0, Math.min(build.photoSteps.length - 1, i));
+  viewStep = build.photoAt + 1; // preview up to this photo's step, its bricks highlighted, later ones hidden
+  selected = new Set();
+  persist();
+  syncWorld();
+  updateStepUI();
+  renderPhotoPane();
+}
+async function renderPhotoPane() {
+  const on = mode === 'editor' && photoMode(), ed = $('#editor');
+  ed.classList.toggle('photo-on', on && !photoFold);
+  ed.classList.toggle('photo-fold', on && photoFold);
+  show($('#photoPane'), on && !photoFold);
+  show($('#photoTab'), on && photoFold);
+  show($('#phMenu'), false);
+  resize(); // .stage changed size: re-centre the 3D view in it
+  if (!on) return;
+  const k = build.photoAt, N = build.photoSteps.length, id = build.photoSteps[k].id, last = k === N - 1;
+  $('#phCount').textContent = `사진 ${k + 1} / ${N}`;
+  $('#phPrev').disabled = k === 0;
+  $('#phNext').textContent = last ? '다 만들었어요 ✓' : '▶';
+  $('#phNext').classList.toggle('primary', last);
+  const url = await photoUrl(id);
+  if (build?.photoSteps?.[build.photoAt]?.id !== id) return; // moved on while loading
+  $('#phImg').src = url || '';
+  show($('#phImg'), !!url);
+  show($('#phMissing'), !url);
+}
+$('#phPrev').onclick = () => setPhoto(build.photoAt - 1);
+$('#phNext').onclick = () => (build.photoAt === build.photoSteps.length - 1 ? finishPhotos() : setPhoto(build.photoAt + 1));
+$('#phMenuBtn').onclick = () => $('#phMenu').classList.toggle('hidden');
+$('#phMenu').onclick = e => {
+  const m = e.target.closest('[data-m]')?.dataset.m;
+  show($('#phMenu'), false);
+  if (m === 'add') openPhotoImport();
+  if (m === 'manage') openManager();
+  if (m === 'fold') { photoFold = true; renderPhotoPane(); }
+  if (m === 'finish') finishPhotos();
+};
+$('#photoTab').onclick = () => { photoFold = false; renderPhotoPane(); };
+$('#photoBtn').onclick = () => openPhotoImport();
+// full screen: tap toggles 2× (shortcut: no pinch zoom, the page blocks it; upgrade to a pinch handler if 2× is not enough)
+$('#phImg').onclick = () => {
+  $('#phFull img').src = $('#phImg').src;
+  $('#phFull').classList.remove('zoom');
+  show($('#phFull'), true);
+};
+$('#phFull img').onclick = () => $('#phFull').classList.toggle('zoom');
+$('#phFullClose').onclick = () => show($('#phFull'), false);
+
+function photosGone() { // last photo removed: back to normal steps (compacted)
+  delete build.photoSteps; delete build.photoAt;
+  viewStep = null;
+  photoFold = false;
+  afterChange();
+  renderPhotoPane();
+}
+function finishPhotos() {
+  if (!confirm('3D 설명서를 다 만들었나요? 사진 설명서를 지울게요. (3D 설명서는 그대로 남아요)')) return;
+  const ids = build.photoSteps.map(p => p.id);
+  photosGone();
+  dropPhotos(ids);
+  toast('사진을 지웠어요');
+}
+
+// manager: reorder / delete photos; the linked bricks move with their photo. Clears undo, since undo can't restore photos.
+function photoEdit(fn) {
+  fn();
+  undoStack = []; redoStack = [];
+  if (!build.photoSteps.length) return photosGone();
+  build.photoAt = Math.min(build.photoAt, build.photoSteps.length - 1);
+  viewStep = build.photoAt + 1;
+  afterChange();
+  renderPhotoPane();
+}
+function openManager() { renderManager(); show($('#phMgr'), true); }
+$('#phMgrClose').onclick = () => show($('#phMgr'), false);
+function renderManager() {
+  const list = $('#phMgrList'), ps = build.photoSteps || [];
+  list.innerHTML = ps.length ? '' : '<p class="hint">사진이 없어요</p>';
+  ps.forEach((p, i) => {
+    const row = document.createElement('div');
+    row.className = 'mrow';
+    row.innerHTML = `<img alt=""><b>${i + 1}단계</b><button data-a="up" aria-label="위로">↑</button><button data-a="down" aria-label="아래로">↓</button><button data-a="del" class="danger">지우기</button>`;
+    photoUrl(p.id).then(u => { if (u) row.querySelector('img').src = u; });
+    row.querySelector('[data-a="up"]').disabled = i === 0;
+    row.querySelector('[data-a="down"]').disabled = i === ps.length - 1;
+    row.onclick = e => {
+      const a = e.target.closest('[data-a]')?.dataset.a;
+      if (a === 'up' || a === 'down') {
+        const j = a === 'up' ? i - 1 : i + 1;
+        photoEdit(() => {
+          [ps[i], ps[j]] = [ps[j], ps[i]];
+          build.bricks = L.swapSteps(build.bricks, i, j);
+          if (build.photoAt === i) build.photoAt = j; else if (build.photoAt === j) build.photoAt = i;
+        });
+      }
+      if (a === 'del') {
+        const n = build.bricks.filter(b => b.step === i).length;
+        if (!confirm(n ? `${i + 1}단계 사진을 지울까요? 이 단계 블록 ${n}개는 ${i ? '앞' : '다음'} 단계와 합쳐져요.` : `${i + 1}단계 사진을 지울까요?`)) return;
+        photoEdit(() => {
+          ps.splice(i, 1);
+          build.bricks = L.dropStep(build.bricks, i);
+          if (build.photoAt > i) build.photoAt--;
+        });
+        dropPhotos([p.id]);
+      }
+      if (a) renderManager();
+    };
+    list.append(row);
+  });
+}
+
+// ---------- 설명서 사진: import (one page at a time: straighten → clean up → cut into steps) ----------
+const imp = { files: [], total: 0, src: null, corners: null, page: null, view: null, rects: [], sel: -1, firstNew: 0, stage: 'pick' };
+const impCanvas = $('#impCanvas');
+const canvasOf = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+function openPhotoImport() {
+  Object.assign(imp, { files: [], total: 0, src: null, page: null, view: null, rects: [], sel: -1, firstNew: build.photoSteps?.length || 0 });
+  impStage('pick');
+  go('photoImp');
+}
+function impStage(st) {
+  imp.stage = st;
+  show($('#impPick'), st === 'pick');
+  show($('#impStraightBar'), st === 'straight');
+  show($('#impCutBar'), st === 'cut');
+  show($('#impWrap'), st !== 'pick');
+  show($('#impHandles'), st === 'straight');
+  show($('#impRects'), st === 'cut');
+  show($('#impCount'), st !== 'pick');
+}
+function closeImport() {
+  if ((build.photoSteps?.length || 0) > imp.firstNew) { build.photoAt = imp.firstNew; photoFold = false; persist(); }
+  openEditor(build);
+}
+$('#impBack').onclick = closeImport;
+$('#impFile').onchange = e => {
+  imp.files = [...e.target.files];
+  imp.total = imp.files.length;
+  e.target.value = '';
+  nextFile();
+};
+async function nextFile() {
+  const f = imp.files.shift();
+  if (!f) return closeImport();
+  $('#impCount').textContent = `사진 ${imp.total - imp.files.length} / ${imp.total}`;
+  const url = URL.createObjectURL(f), img = new Image();
+  try { img.src = url; await img.decode(); } catch { URL.revokeObjectURL(url); warn('사진을 열지 못했어요. 다른 사진을 골라 주세요.'); return nextFile(); }
+  const s = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight)); // work on a downscaled copy
+  const W = Math.round(img.naturalWidth * s), H = Math.round(img.naturalHeight * s);
+  imp.src = canvasOf(W, H);
+  imp.src.getContext('2d').drawImage(img, 0, 0, W, H);
+  URL.revokeObjectURL(url);
+  imp.corners = [[0, 0], [W, 0], [W, H], [0, H]];
+  impStage('straight');
+  drawStraight();
+}
+function fitImp() { // canvas CSS size: fit the page width and the screen height below the bars
+  if (imp.stage === 'pick') return;
+  const c = impCanvas, maxW = $('#photoImp').clientWidth - 48 - 48, maxH = innerHeight - ($('#impWrap').getBoundingClientRect().top + $('#photoImp').scrollTop) - 48;
+  const s = Math.min(maxW / c.width, Math.max(200, maxH) / c.height);
+  c.style.width = Math.round(c.width * s) + 'px';
+  c.style.height = Math.round(c.height * s) + 'px';
+}
+function drawStraight() {
+  const { src, corners: q } = imp, ctx = impCanvas.getContext('2d');
+  if (impCanvas.width !== src.width || impCanvas.height !== src.height) { impCanvas.width = src.width; impCanvas.height = src.height; }
+  ctx.drawImage(src, 0, 0);
+  ctx.lineWidth = Math.max(3, src.width / 300);
+  ctx.strokeStyle = '#1f6feb';
+  ctx.beginPath();
+  q.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
+  ctx.stroke();
+  $('#impHandles').querySelectorAll('i').forEach((h, k) => {
+    h.style.left = q[k][0] / src.width * 100 + '%';
+    h.style.top = q[k][1] / src.height * 100 + '%';
+  });
+  fitImp();
+}
+let handleDrag = null;
+$('#impHandles').addEventListener('pointerdown', e => {
+  const h = e.target.closest('i');
+  if (!h) return;
+  h.setPointerCapture(e.pointerId);
+  handleDrag = { id: e.pointerId, k: +h.dataset.k };
+});
+$('#impHandles').addEventListener('pointermove', e => {
+  if (!handleDrag || e.pointerId !== handleDrag.id) return;
+  const r = impCanvas.getBoundingClientRect(), W = imp.src.width, H = imp.src.height;
+  imp.corners[handleDrag.k] = [Math.min(W, Math.max(0, (e.clientX - r.left) / r.width * W)), Math.min(H, Math.max(0, (e.clientY - r.top) / r.height * H))];
+  drawStraight();
+});
+$('#impHandles').addEventListener('pointerup', () => { handleDrag = null; });
+$('#impHandles').addEventListener('pointercancel', () => { handleDrag = null; });
+
+// Perspective warp of the 4 corners into a rectangle: inverse mapping (output pixel → source) with bilinear sampling.
+function warp(src, q) {
+  const len = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  let W = (len(q[0], q[1]) + len(q[3], q[2])) / 2, H = (len(q[0], q[3]) + len(q[1], q[2])) / 2;
+  const s = Math.min(1, 1800 / Math.max(W, H));
+  W = Math.max(1, Math.round(W * s)); H = Math.max(1, Math.round(H * s));
+  const h = L.homography([[0, 0], [W, 0], [W, H], [0, H]], q);
+  const sw = src.width, sh = src.height, sd = src.getContext('2d').getImageData(0, 0, sw, sh).data;
+  const out = new ImageData(W, H), od = out.data;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const X = x + 0.5, Y = y + 0.5, w = h[6] * X + h[7] * Y + h[8];
+    const u = Math.min(sw - 1.001, Math.max(0, (h[0] * X + h[1] * Y + h[2]) / w - 0.5));
+    const v = Math.min(sh - 1.001, Math.max(0, (h[3] * X + h[4] * Y + h[5]) / w - 0.5));
+    const x0 = u | 0, y0 = v | 0, fx = u - x0, fy = v - y0, i = (y0 * sw + x0) * 4, j = i + sw * 4, o = (y * W + x) * 4;
+    for (let c = 0; c < 3; c++) {
+      const top = sd[i + c] + (sd[i + 4 + c] - sd[i + c]) * fx, bot = sd[j + c] + (sd[j + 4 + c] - sd[j + c]) * fx;
+      od[o + c] = top + (bot - top) * fy;
+    }
+    od[o + 3] = 255;
+  }
+  const c = canvasOf(W, H);
+  c.getContext('2d').putImageData(out, 0, 0);
+  return c;
+}
+// 자동 보정: per-channel levels (1% → black, 95% → white: the paper is the bright bulk), then near-white → pure white.
+function autoLevels(c) {
+  const ctx = c.getContext('2d'), img = ctx.getImageData(0, 0, c.width, c.height), d = img.data, n = d.length / 4;
+  const luts = [0, 1, 2].map(ch => {
+    const hist = new Uint32Array(256);
+    for (let i = ch; i < d.length; i += 4) hist[d[i]]++;
+    const at = p => { let acc = 0; for (let v = 0; v < 256; v++) if ((acc += hist[v]) >= p * n) return v; return 255; };
+    const lo = at(0.01), hi = Math.max(lo + 1, at(0.95));
+    return Uint8ClampedArray.from({ length: 256 }, (_, v) => (v - lo) * 255 / (hi - lo));
+  });
+  for (let i = 0; i < d.length; i += 4) {
+    const r = luts[0][d[i]], g = luts[1][d[i + 1]], b = luts[2][d[i + 2]];
+    if (r > 232 && g > 232 && b > 232) d[i] = d[i + 1] = d[i + 2] = 255;
+    else { d[i] = r; d[i + 1] = g; d[i + 2] = b; }
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+function rotated(c) { // 90° clockwise
+  const r = canvasOf(c.height, c.width), ctx = r.getContext('2d');
+  ctx.translate(c.height, 0);
+  ctx.rotate(Math.PI / 2);
+  ctx.drawImage(c, 0, 0);
+  return r;
+}
+function toCut(page) {
+  imp.page = page;
+  imp.rects = []; imp.sel = -1;
+  impStage('cut');
+  drawCut();
+}
+$('#impFlat').onclick = () => toCut(warp(imp.src, imp.corners));
+$('#impAsIs').onclick = () => toCut(imp.src);
+$('#impRedo').onclick = () => { impStage('straight'); drawStraight(); };
+$('#impRot').onclick = () => toCut(rotated(imp.page));
+$('#impAuto').onchange = () => drawCut();
+function drawCut() {
+  const p = imp.page, v = canvasOf(p.width, p.height);
+  v.getContext('2d').drawImage(p, 0, 0);
+  imp.view = $('#impAuto').checked ? autoLevels(v) : v;
+  impCanvas.width = p.width; impCanvas.height = p.height;
+  impCanvas.getContext('2d').drawImage(imp.view, 0, 0);
+  renderRects();
+  fitImp();
+}
+function renderRects(extra) {
+  const layer = $('#impRects');
+  layer.innerHTML = '';
+  [...imp.rects, ...(extra ? [extra] : [])].forEach((r, i) => {
+    const el = document.createElement('div');
+    Object.assign(el.style, { left: r.x * 100 + '%', top: r.y * 100 + '%', width: r.w * 100 + '%', height: r.h * 100 + '%' });
+    el.dataset.i = i;
+    el.classList.toggle('on', i === imp.sel);
+    el.innerHTML = `<b>${i + 1}</b>`;
+    layer.append(el);
+  });
+  $('#impDel').disabled = imp.sel < 0;
+}
+let rectDrag = null;
+const relPos = e => { const r = impCanvas.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))]; };
+$('#impRects').addEventListener('pointerdown', e => {
+  $('#impRects').setPointerCapture(e.pointerId);
+  const hit = e.target.closest('[data-i]');
+  rectDrag = { id: e.pointerId, p0: relPos(e), hit: hit ? +hit.dataset.i : -1, rect: null };
+});
+$('#impRects').addEventListener('pointermove', e => {
+  const d = rectDrag;
+  if (!d || e.pointerId !== d.id) return;
+  const [x0, y0] = d.p0, [x1, y1] = relPos(e);
+  if (!d.rect && Math.hypot(x1 - x0, y1 - y0) < 0.015) return;
+  d.rect = { x: Math.min(x0, x1), y: Math.min(y0, y1), w: Math.abs(x1 - x0), h: Math.abs(y1 - y0) };
+  renderRects(d.rect);
+});
+function rectEnd(e) {
+  const d = rectDrag;
+  if (!d || e.pointerId !== d.id) return;
+  rectDrag = null;
+  if (d.rect && d.rect.w > 0.03 && d.rect.h > 0.03) { imp.rects.push(d.rect); imp.sel = -1; }
+  else if (!d.rect && d.hit >= 0) imp.sel = imp.sel === d.hit ? -1 : d.hit; // tap: select / unselect
+  renderRects();
+}
+$('#impRects').addEventListener('pointerup', rectEnd);
+$('#impRects').addEventListener('pointercancel', rectEnd);
+$('#impDel').onclick = () => { if (imp.sel >= 0) { imp.rects.splice(imp.sel, 1); imp.sel = -1; renderRects(); } };
+$('#impWhole').onclick = () => savePage([{ x: 0, y: 0, w: 1, h: 1 }]);
+$('#impDone').onclick = () => (imp.rects.length ? savePage(imp.rects) : alert('단계마다 네모를 그리거나 "한 장 통째로"를 눌러 주세요.'));
+// Each rectangle → one step image (JPEG, long side ≤ 1200px) in IndexedDB; only then is it added to build.photoSteps.
+async function savePage(rects) {
+  const v = imp.view, list = [];
+  for (const r of rects) {
+    const sx = Math.round(r.x * v.width), sy = Math.round(r.y * v.height);
+    const sw = Math.max(1, Math.round(r.w * v.width)), sh = Math.max(1, Math.round(r.h * v.height)), s = Math.min(1, 1200 / Math.max(sw, sh));
+    const c = canvasOf(Math.round(sw * s) || 1, Math.round(sh * s) || 1);
+    c.getContext('2d').drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
+    const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.85));
+    if (!blob) return warn('사진을 만들지 못했어요. 다시 해 주세요.');
+    list.push([uid(), blob]);
+  }
+  try { await photoPut(list); } catch { return warn('사진을 저장하지 못했어요. 저장 공간이 부족할 수 있어요. (작품은 그대로예요)'); }
+  (build.photoSteps ||= []).push(...list.map(([id]) => ({ id })));
+  build.updated = Date.now();
+  persist();
+  nextFile();
+}
 
 // ---------- player ----------
 const haloMat = new THREE.MeshBasicMaterial({ color: '#ffd23f', side: THREE.BackSide, transparent: true, depthWrite: false });
@@ -1262,6 +1660,7 @@ function resize() {
   else camera.clearViewOffset();
   camera.updateProjectionMatrix();
   if (mode === 'player' && P) frameCamera();
+  if (mode === 'photoImp') fitImp();
 }
 addEventListener('resize', resize);
 resize();

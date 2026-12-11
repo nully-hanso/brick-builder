@@ -3,7 +3,8 @@ import { BUILTIN_PARTS, footprint, buildOccupancy, overlaps, isSupported, canPla
   defaultName, nearestColorName, snapFromHit, groupParts,
   shifted, rotatedInPlace, validMove, viewAxes, sections, autoSections, toggleSectionAt,
   groundLevel, floatingBricks, rotatedGroup, groupPath, groupMembers, selectLevels, makeGroup, ungroup, duplicateNodes,
-  pruneRefs, linkExpand, swapParts, nextName, mirrored, reorderBottomUp, moveSteps, mergePrev, splitSteps } from './logic.js';
+  pruneRefs, linkExpand, swapParts, nextName, mirrored, reorderBottomUp, moveSteps, mergePrev, splitSteps,
+  homography, applyHomography, swapSteps, dropStep, shiftSteps } from './logic.js';
 
 const parts = Object.fromEntries(BUILTIN_PARTS.map(p => [p.id, p]));
 const get = id => parts[id];
@@ -189,5 +190,25 @@ assert.deepEqual(st(moveSteps(five, [1, 2], 1)), [0, 2, 3, 1, 4], 'two whole ste
 assert.deepEqual(st(mergePrev(five, [2])), [0, 1, 1, 2, 3]);
 assert.equal(mergePrev(five, [0]), null);
 assert.deepEqual(st(splitSteps(pair, [1])), [0, 1, 2], 'multi-brick step split in placement order');
+
+// homography: corners go to corners; the square's centre lands on the quad's diagonal crossing
+const sq = [[0, 0], [100, 0], [100, 80], [0, 80]], quad = [[12, 7], [190, 30], [170, 160], [5, 140]];
+const H = homography(sq, quad), near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-6);
+sq.forEach((p, i) => assert.ok(near(applyHomography(H, ...p), quad[i]), 'corner ' + i));
+const cross = (() => { // intersection of quad[0]-quad[2] and quad[1]-quad[3]
+  const [[x1, y1], [x2, y2]] = [quad[0], quad[2]], [[x3, y3], [x4, y4]] = [quad[1], quad[3]];
+  const t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / ((x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4));
+  return [x1 + t * (x2 - x1), y1 + t * (y2 - y1)];
+})();
+assert.ok(near(applyHomography(H, 50, 40), cross), 'centre → diagonal crossing');
+assert.ok(near(applyHomography(homography(sq, sq.map(([x, y]) => [2 * x + 3, 2 * y])), 25, 10), [53, 20]), 'scale + shift');
+// photo steps keep their bricks (raw steps: photo mode never compacts)
+const raw = bs => bs.map(x => x.step);
+const ps = [0, 1, 2, 2].map((s, i) => b('brick-1x1', i, 0, 0, 0, s));
+assert.deepEqual(raw(swapSteps(ps, 1, 2)), [0, 2, 1, 1]);
+assert.deepEqual(raw(dropStep(ps, 1)), [0, 0, 1, 1], 'removed step joins the one before; later ones move up');
+assert.deepEqual(raw(dropStep(ps, 0)), [0, 0, 1, 1], 'first step joins the next');
+assert.deepEqual(raw(shiftSteps(ps, [1], -1, 2)), [0, 0, 2, 2]);
+assert.equal(shiftSteps(ps, [2], 1, 2), null, 'cannot pass the last photo');
 
 console.log('logic tests passed');

@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#eef2f6">
 <link rel="manifest" href="manifest.webmanifest">
 <title>블록 조립</title>
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.185.0/build/three.module.js",
@@ -59,6 +59,7 @@
   <div id="buildList"></div>
   <div class="row footer">
     <button id="exportBtn">백업 내보내기</button>
+    <span class="hint">설명서 사진은 백업에 들어가지 않아요</span>
     <label class="btn">백업 불러오기<input id="importFile" type="file" accept="application/json,.json" hidden></label>
     <button id="pinChange">비밀번호 바꾸기</button>
   </div>
@@ -88,7 +89,20 @@
     <button id="fitBtn"><b>⤢</b>화면 맞춤</button>
     <button id="undoBtn"><b>↶</b>되돌리기</button>
     <button id="redoBtn"><b>↷</b>다시하기</button>
+    <button id="photoBtn"><b>📷</b>설명서 사진</button>
   </nav>
+  <aside id="photoPane" class="hidden">
+    <div class="phead"><b id="phCount"></b><button id="phMenuBtn" aria-label="사진 메뉴">⋯</button></div>
+    <div id="phMenu" class="hidden">
+      <button data-m="add">사진 추가</button>
+      <button data-m="manage">사진 정리</button>
+      <button data-m="fold">설명서 접기</button>
+      <button data-m="finish" class="danger">사진 설명서 지우기</button>
+    </div>
+    <div class="phimg"><img id="phImg" alt="설명서 사진"><span id="phMissing" class="hint hidden">사진을 찾을 수 없어요</span></div>
+    <div class="phnav"><button id="phPrev" aria-label="앞 사진">◀</button><button id="phNext" aria-label="다음 사진">▶</button></div>
+  </aside>
+  <button id="photoTab" class="hidden">📷 설명서 펴기</button>
   <div class="stage"></div>
   <div id="stepsBar">
     <label class="toggle"><input id="oneStep" type="checkbox" checked> 블록 하나 = 한 단계</label>
@@ -166,6 +180,43 @@
   </div>
 </section>
 
+<section id="photoImp" class="screen page hidden">
+  <header class="pagehead"><button id="impBack">← 돌아가기</button><h2>설명서 사진</h2><span id="impCount" class="pill hidden"></span></header>
+  <div id="impPick">
+    <p class="hint">설명서를 한 쪽씩 찍거나 골라 주세요. 여러 장을 한 번에 골라도 돼요.</p>
+    <label class="btn big primary">📷 사진 고르기<input id="impFile" type="file" accept="image/*" multiple hidden></label>
+    <p class="hint">사진은 3D 설명서를 만드는 동안만 이 기기에 보관돼요. 아이 화면에는 나오지 않아요.</p>
+  </div>
+  <div id="impStraightBar" class="row hidden">
+    <span class="hint">파란 동그라미 네 개를 종이 모서리에 맞춰 주세요</span>
+    <button id="impFlat" class="big primary">펴기</button>
+    <button id="impAsIs">그대로 쓰기</button>
+  </div>
+  <div id="impCutBar" class="hidden">
+    <div class="row">
+      <label class="toggle"><input id="impAuto" type="checkbox" checked> 자동 보정</label>
+      <button id="impRot">⟳ 90° 돌리기</button>
+      <button id="impRedo">← 다시 펴기</button>
+      <button id="impWhole">한 장 통째로</button>
+      <button id="impDel" class="danger" disabled>네모 지우기</button>
+      <button id="impDone" class="big primary">완료</button>
+    </div>
+    <p class="hint">단계마다 손가락으로 네모를 그려 주세요. 그린 순서대로 1, 2, 3… 단계가 돼요. 네모를 톡 누르면 골라져요.</p>
+  </div>
+  <div class="impbox"><div id="impWrap" class="hidden">
+    <canvas id="impCanvas" width="10" height="10"></canvas>
+    <div id="impHandles"><i data-k="0"></i><i data-k="1"></i><i data-k="2"></i><i data-k="3"></i></div>
+    <div id="impRects"></div>
+  </div></div>
+</section>
+
+<div id="phFull" class="hidden"><div class="fsc"><img alt="설명서 사진 크게 보기"></div><button id="phFullClose" class="big">✕ 닫기</button><span class="fhint">톡: 2배로 보기</span></div>
+<div id="phMgr" class="hidden"><div class="mgrcard">
+  <div class="pagehead"><h2>사진 정리</h2><button id="phMgrClose" class="primary">닫기</button></div>
+  <p class="hint">순서를 바꾸면 그 단계의 블록도 함께 옮겨져요</p>
+  <div id="phMgrList"></div>
+</div></div>
+
 <section id="player" class="screen overlay hidden">
   <header class="topbar">
     <button id="plEdit">← 편집으로 돌아가기</button>
@@ -190,6 +241,6 @@
 
 <div id="warn" class="hidden"><span></span><button id="warnClose">닫기</button></div>
 
-<script type="module" src="app.js?v=6"></script>
+<script type="module" src="app.js?v=7"></script>
 </body>
 </html>

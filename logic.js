@@ -378,3 +378,38 @@ export function splitSteps(bricks, idxs) {
     return { ...b, step: b.step + k / (bricks.length + 1) };
   });
 }
+
+// ---------- photo manual (설명서 사진): photo step k (1-based) ↔ brick step k-1 ----------
+
+// 3×3 homography (row-major, h[8] = 1) taking the 4 points `from` to the 4 points `to` ([[x, y], …]).
+export function homography(from, to) {
+  const A = from.flatMap(([x, y], i) => {
+    const [u, v] = to[i];
+    return [[x, y, 1, 0, 0, 0, -u * x, -u * y, u], [0, 0, 0, x, y, 1, -v * x, -v * y, v]];
+  });
+  for (let c = 0; c < 8; c++) { // Gauss-Jordan with partial pivoting on the 8×9 augmented matrix
+    let p = c;
+    for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    [A[c], A[p]] = [A[p], A[c]];
+    for (let r = 0; r < 8; r++) if (r !== c) { const f = A[r][c] / A[c][c]; for (let k = c; k < 9; k++) A[r][k] -= f * A[c][k]; }
+  }
+  return [...A.map((row, i) => row[8] / row[i]), 1];
+}
+
+export function applyHomography(h, x, y) {
+  const w = h[6] * x + h[7] * y + h[8];
+  return [(h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w];
+}
+
+// Photo steps a and b swapped places: their bricks swap steps too, so each photo keeps its bricks.
+export const swapSteps = (bricks, a, b) => bricks.map(x => (x.step === a ? { ...x, step: b } : x.step === b ? { ...x, step: a } : x));
+
+// Photo step i removed: later steps move up one; its own bricks join the step before (the next one if it was the first).
+export const dropStep = (bricks, i) => bricks.map(x => (x.step > i || (x.step === i && i > 0) ? { ...x, step: x.step - 1 } : x));
+
+// Selected bricks move d whole steps (photo mode keeps integer steps); null if one would leave 0..max.
+export function shiftSteps(bricks, idxs, d, max) {
+  const sel = new Set(idxs);
+  if (idxs.some(i => bricks[i].step + d < 0 || bricks[i].step + d > max)) return null;
+  return bricks.map((b, i) => (sel.has(i) ? { ...b, step: b.step + d } : b));
+}
