@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import * as L from './logic.js?v=8'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
+import * as L from './logic.js?v=9'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
 
 const PH = 0.4, STUD_R = 0.3, STUD_H = 0.17, DROP = 6;
 const $ = s => document.querySelector(s);
@@ -224,6 +224,8 @@ function go(m) {
   for (const s of ['kids', 'home', 'editor', 'register', 'player', 'photoImp']) show($('#' + s), s === m);
   if (m === 'kids') renderKids();
   ghost.visible = false;
+  openDrawer(null);
+  $('#player').classList.remove('hint-on');
   if (m === 'home') renderHome();
   resize();
 }
@@ -460,17 +462,22 @@ function syncWorld() {
   refreshGhost();
   updateActBar();
 }
+// the fov that frames the model: on phones only the visible .stage (between the bars) counts, elsewhere the whole screen
+function fitFov() {
+  const t = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2), st = isPhone && $(`#${mode} .stage`)?.getBoundingClientRect();
+  const fh = st?.height ? st.height / innerHeight : 1, fw = st?.width ? st.width / innerWidth : 1;
+  return Math.min(2 * Math.atan(t * fh), 2 * Math.atan(t * camera.aspect * fw));
+}
 function fitView(resetAngle) {
   const box = new THREE.Box3();
   for (const m of world.children) box.expandByObject(m);
   const n = build.size || 12, o = build.size ? 0 : -6;
   if (box.isEmpty()) box.set(new THREE.Vector3(o, 0, o), new THREE.Vector3(o + n, 0.5, o + n));
   const c = box.getCenter(new THREE.Vector3()), r = Math.max(2, box.getBoundingSphere(new THREE.Sphere()).radius);
-  const v = THREE.MathUtils.degToRad(camera.fov), hf = 2 * Math.atan(Math.tan(v / 2) * camera.aspect);
   const dir = camera.position.clone().sub(controls.target);
   if (resetAngle || dir.lengthSq() < 1e-6 || dir.y <= 0) dir.set(0, 0.75, 1.35);
   controls.target.copy(c);
-  camera.position.copy(c).add(dir.normalize().multiplyScalar(r / Math.sin(Math.min(v, hf) / 2) * 1.15));
+  camera.position.copy(c).add(dir.normalize().multiplyScalar(r / Math.sin(fitFov() / 2) * 1.15));
 }
 $('#fitBtn').onclick = () => fitView();
 
@@ -567,7 +574,10 @@ function setTool(t) {
   document.querySelectorAll('[data-tool]').forEach(x => x.classList.toggle('on', x.dataset.tool === t));
   syncWorld();
 }
-$('#tools').onclick = e => { const t = e.target.closest('[data-tool]'); if (t) setTool(t.dataset.tool); };
+$('#tools').onclick = e => { // phone: only the current tool shows, a tap switches to the other one
+  const t = e.target.closest('[data-tool]');
+  if (t) setTool(isPhone ? (tool === 'select' ? 'place' : 'select') : t.dataset.tool);
+};
 
 // ----- pending ghost (place tool) -----
 function refreshGhost() {
@@ -693,20 +703,25 @@ function escape() {
   else if (selected.size) { selected = new Set(); syncWorld(); }
 }
 function updateActBar() {
-  const bar = $('#actBar'), isPending = !!pending, isSel = !isPending && selected.size > 0;
-  show(bar, mode === 'editor' && (isPending || isSel));
+  const bar = $('#actBar'), isPending = !!pending, isSel = !isPending && selected.size > 0, on = mode === 'editor' && (isPending || isSel);
+  show(bar, on);
+  $('#editor').classList.toggle('acting', on); // phone: the action bar takes the dock's place
+  if (!on) padOpen = false;
+  show($('#dpad'), padOpen);
+  bar.querySelector('[data-act="pad"]').classList.toggle('on', padOpen);
+  if (drawer === 'more' && !isSel) openDrawer(null);
   bar.classList.toggle('pending', isPending);
   bar.classList.toggle('sel', isSel);
   $('#ghostBtns [data-act="confirm"]').disabled = !pendingOk;
   if (isSel) {
     const sel = selIdx().map(i => build.bricks[i]), l0 = sel[0].link;
-    show(bar.querySelector('[data-act="group"]'), selected.size > 1);
-    bar.querySelector('[data-act="link"]').disabled = !!l0 && sel.every(b => b.link === l0);
-    show(bar.querySelector('[data-act="unlink"]'), sel.some(b => b.link));
+    show($('[data-act="group"]'), selected.size > 1);
+    $('[data-act="link"]').disabled = !!l0 && sel.every(b => b.link === l0);
+    show($('[data-act="unlink"]'), sel.some(b => b.link));
     const ss = sel.map(b => b.step), lo = Math.min(...ss) + 1, hi = Math.max(...ss) + 1;
     $('#selStep').textContent = lo === hi ? `단계 ${lo}` : `단계 ${lo}–${hi}`;
-    show(bar.querySelector('[data-act="stepSplit"]'), !photoMode() && [...new Set(ss)].some(s => build.bricks.filter(b => b.step === s).length > 1));
-    const s = build.bricks[selIdx()[0]].step, secBtn = bar.querySelector('[data-act="sec"]');
+    show($('[data-act="stepSplit"]'), !photoMode() && [...new Set(ss)].some(s => build.bricks.filter(b => b.step === s).length > 1));
+    const s = build.bricks[selIdx()[0]].step, secBtn = $('[data-act="sec"]');
     const steps = [...new Set(build.bricks.map(b => b.step))].sort((a, b) => a - b);
     const on = s !== steps[0] && L.sections(build.bricks).some(x => steps[x.start] === s);
     secBtn.textContent = on ? '구간 나누기 취소' : '여기서 새 구간';
@@ -718,9 +733,13 @@ function toggleSec() {
   commit(() => { build.bricks = L.toggleSectionAt(build.bricks, s); });
   toast(`구간 ${L.sections(build.bricks).length}개`);
 }
-$('#ghostBtns').onclick = $('#actBar').onclick = e => {
+let padOpen = false; // phone: the ✥ 이동 arrow pad above the action bar
+function actClick(e) {
   const a = e.target.closest('[data-act]')?.dataset.act;
-  if (a === 'confirm') confirmPending();
+  if (a === 'pad') { padOpen = !padOpen; updateActBar(); }
+  else if (a === 'color') openDrawer('sheet', 'color');
+  else if (a === 'more') openDrawer('more');
+  else if (a === 'confirm') confirmPending();
   else if (a === 'sec') toggleSec();
   else if (a === 'cancel' || a === 'deselect') escape();
   else if (a === 'delete') deleteSel();
@@ -737,7 +756,9 @@ $('#ghostBtns').onclick = $('#actBar').onclick = e => {
   else if (a === 'link') linkSel();
   else if (a === 'unlink') unlinkSel();
   else if (a) nudge(a);
-};
+}
+$('#ghostBtns').onclick = $('#actBar').onclick = $('#dpad').onclick = actClick;
+$('#moreSheet').onclick = e => { if (e.target.closest('[data-act]')) { openDrawer(null); actClick(e); } };
 addEventListener('keydown', e => {
   if (mode !== 'editor' || e.target.closest?.('input')) return;
   const k = e.key, cmd = e.metaKey || e.ctrlKey;
@@ -776,15 +797,17 @@ $('#edPlay').onclick = () => {
 
 // palette
 $('#palToggle').onclick = () => {
+  if (isPhone) return openDrawer(null); // phone: the header is the sheet's grab handle
   const c = $('#palette').classList.toggle('collapsed');
   $('#palToggle').textContent = c ? '부품 고르기 ▴' : '부품 고르기 ▾';
   resize();
 };
-$('#helpBtn').onclick = () => $('#helpPop').classList.toggle('hidden');
+$('#helpBtn').onclick = () => (isPhone ? openDrawer(drawer === 'menu' ? null : 'menu') : $('#helpPop').classList.toggle('hidden'));
 $('#helpPop').onclick = () => $('#helpPop').classList.add('hidden');
 $('#palette .tabs').onclick = e => {
   if (!e.target.dataset.tab) return;
   tab = e.target.dataset.tab;
+  if (tab !== 'group' && tab !== 'link') partTab = tab;
   renderPalette();
 };
 function partButton(p) {
@@ -800,6 +823,7 @@ function partButton(p) {
     if (tool !== 'place') setTool('place');
     pendingPartChanged();
     renderPalette();
+    if (isPhone) openDrawer(null);
   };
   return b;
 }
@@ -814,6 +838,11 @@ function pickColor(hex) {
 }
 function renderPalette() {
   document.querySelectorAll('#palette .tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === tab));
+  document.querySelectorAll('#sheetTabs button').forEach(x => x.classList.toggle('on', x.dataset.st === sheet));
+  const cur = getPart(curPartId) || getPart('brick-2x4'), dock = $('#dock'); // phone dock: current part + colour
+  dock.querySelector('img').src = partIcon(cur, cur.kind === 'box' ? cur.color : curColor);
+  dock.querySelector('i').style.background = curColor;
+  dock.querySelector('span').textContent = cur.name;
   const grid = $('#partGrid');
   grid.innerHTML = '';
   if (tab === 'group') renderGroups(grid);
@@ -1176,6 +1205,7 @@ async function renderPhotoPane() {
   show($('#photoPane'), on && !photoFold);
   show($('#photoTab'), on && photoFold);
   show($('#phMenu'), false);
+  document.querySelectorAll('#mPhoto .pm').forEach(b => show(b, photoMode()));
   resize(); // .stage changed size: re-centre the 3D view in it
   if (!on) return;
   const k = build.photoAt, N = build.photoSteps.length, id = build.photoSteps[k].id, last = k === N - 1;
@@ -1201,6 +1231,7 @@ $('#phMenu').onclick = e => {
   if (m === 'finish') finishPhotos();
 };
 $('#photoTab').onclick = () => { photoFold = false; renderPhotoPane(); };
+$('#phFold').onclick = () => { photoFold = true; renderPhotoPane(); };
 $('#photoBtn').onclick = () => openPhotoImport();
 // full screen: tap toggles 2× (shortcut: no pinch zoom, the page blocks it; upgrade to a pinch handler if 2× is not enough)
 $('#phImg').onclick = () => {
@@ -1418,7 +1449,9 @@ async function nextPdfPage() {
 $('#impSkip').onclick = () => nextFile();
 function fitImp() { // canvas CSS size: fit the page width and the screen height below the bars
   if (imp.stage === 'pick') return;
-  const c = impCanvas, maxW = $('#photoImp').clientWidth - 48 - 48, maxH = innerHeight - ($('#impWrap').getBoundingClientRect().top + $('#photoImp').scrollTop) - 48;
+  const c = impCanvas, maxW = $('#photoImp').clientWidth - (isPhone ? 24 : 48) - 48;
+  const bar = isPhone ? $('#impStraightBar').offsetHeight + $('#impCutBar').offsetHeight : 0; // phone: the buttons are a fixed bottom bar
+  const maxH = innerHeight - ($('#impWrap').getBoundingClientRect().top + $('#photoImp').scrollTop) - 48 - bar;
   const s = Math.min(maxW / c.width, Math.max(200, maxH) / c.height);
   c.style.width = Math.round(c.width * s) + 'px';
   c.style.height = Math.round(c.height * s) + 'px';
@@ -1627,14 +1660,15 @@ function openPlayer(fromKids) {
   if (secs.length > 1) secs.forEach((sc, i) => {
     const el = document.createElement('div');
     el.className = 'sec';
-    el.style.bottom = (sc.start / N * 100) + '%';
-    el.style.height = ((sc.end - sc.start + 1) / N * 100) + '%';
+    el.style.setProperty('--a', (sc.start / N * 100) + '%'); // start / length along the bar; CSS picks the axis
+    el.style.setProperty('--b', ((sc.end - sc.start + 1) / N * 100) + '%');
     el.innerHTML = `<b>${i + 1}</b>`;
     marks.append(el);
   });
   show($('#plStart'), false);
   goStep(1);
   updatePlayer(0);
+  resize(); // phone: frame again now that the parts row has its height
 }
 function partChip(g) {
   const part = getPart(g.partId), el = document.createElement('span');
@@ -1646,8 +1680,7 @@ function partChip(g) {
   return el;
 }
 function frameCamera() {
-  const v = THREE.MathUtils.degToRad(camera.fov), hf = 2 * Math.atan(Math.tan(v / 2) * camera.aspect);
-  const dist = Math.max(P.radius, 1.5) / Math.sin(Math.min(v, hf) / 2) * 1.25;
+  const dist = Math.max(P.radius, 1.5) / Math.sin(fitFov() / 2) * 1.25;
   controls.target.set(0, 0, 0); // the model is re-centred at the origin by the pivot
   camera.position.set(0, Math.sin(0.55), Math.cos(0.55)).multiplyScalar(dist);
   controls.update();
@@ -1667,7 +1700,7 @@ function updatePlayer(dt) {
       for (const si of P.seen) if (P.secs[si].start + 1 > P.at) P.seen.delete(si); // went back before it: show it again next time
     }
   }
-  $('#plBar .fill').style.height = $('#plBar .thumb').style.bottom = (P.p / P.N * 100) + '%';
+  plBar.style.setProperty('--p', (P.p / P.N * 100) + '%');
   const p = P.p, cur = Math.ceil(p - 1e-4), f = p - (cur - 1), rounded = Math.round(p), now = performance.now();
   const settled = Math.abs(p - rounded) < 0.003;
   if (settled && P.landed !== rounded) { P.landed = rounded; P.landedAt = now; }
@@ -1723,18 +1756,22 @@ $('#plGo').onclick = () => closeCard(true);
 $('#plPrev').onclick = () => (P.card ? closeCard(false) : goStep(Math.round(P.target ?? P.p) - 1));
 $('#plNext').onclick = () => (P.card ? closeCard(true) : goStep(Math.round(P.target ?? P.p) + 1));
 $('#plEdit').onclick = () => openEditor(build);
-// 단계 막대: bottom = step 1, the fill grows as the model is built. Drag scrubs, tap jumps.
+$('#plInfo').onclick = $('.plnav .hint').onclick = () => $('#player').classList.toggle('hint-on');
+// 단계 막대: step 1 at the bottom (phone: on the left, the bar lies under the model), the fill grows as the model is built. Drag scrubs, tap jumps.
 const plBar = $('#plBar');
 let barDrag = null;
-const barPos = e => { const r = plBar.querySelector('.track').getBoundingClientRect(); return Math.min(1, Math.max(0, (r.bottom - e.clientY) / r.height)) * P.N; };
+const barPos = e => {
+  const r = plBar.querySelector('.track').getBoundingClientRect(), f = isPhone ? (e.clientX - r.left) / r.width : (r.bottom - e.clientY) / r.height;
+  return Math.min(1, Math.max(0, f)) * P.N;
+};
 plBar.addEventListener('pointerdown', e => {
   if (!P || P.card) return;
   plBar.setPointerCapture(e.pointerId);
-  barDrag = { id: e.pointerId, y0: e.clientY, moved: false };
+  barDrag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, moved: false };
 });
 plBar.addEventListener('pointermove', e => {
   if (!barDrag || e.pointerId !== barDrag.id) return;
-  if (Math.abs(e.clientY - barDrag.y0) > 8) barDrag.moved = true;
+  if (Math.hypot(e.clientX - barDrag.x0, e.clientY - barDrag.y0) > 8) barDrag.moved = true;
   if (barDrag.moved) { P.target = null; P.p = Math.min(P.N, Math.max(1, barPos(e))); }
 });
 function barEnd(e) {
@@ -1746,12 +1783,60 @@ function barEnd(e) {
 plBar.addEventListener('pointerup', barEnd);
 plBar.addEventListener('pointercancel', barEnd);
 
+// ---------- phone mode: panels hide in drawers so the 3D view gets the screen ----------
+// Elements with data-ph="slotId" move into that slot on phones and back to their spot (a comment marker) otherwise.
+const phoneMQ = matchMedia('(max-width: 600px), (max-height: 500px)');
+let isPhone = false, drawer = null, sheet = 'part', partTab = 'brick'; // drawer: null | 'sheet' (palette) | 'more' | 'menu'
+const phHome = new Map();
+function applyPhone() {
+  isPhone = phoneMQ.matches;
+  document.body.classList.toggle('phone', isPhone);
+  for (const el of document.querySelectorAll('[data-ph]')) {
+    if (!phHome.has(el)) { const mark = document.createComment(el.dataset.ph); el.before(mark); phHome.set(el, mark); }
+    if (isPhone) $('#' + el.dataset.ph).append(el); else phHome.get(el).after(el);
+  }
+  if (isPhone && (tab === 'group' || tab === 'link')) sheet = tab;
+  $('#palette').dataset.st = sheet;
+  openDrawer(null);
+  resize();
+}
+function openDrawer(d, st) {
+  drawer = isPhone ? d : null;
+  if (drawer === 'sheet' && st) {
+    sheet = st;
+    if (st === 'group' || st === 'link') tab = st;
+    else if (tab === 'group' || tab === 'link') tab = partTab;
+    $('#palette').dataset.st = st;
+    renderPalette();
+  }
+  $('#palette').classList.toggle('open', drawer === 'sheet');
+  $('#moreSheet').classList.toggle('open', drawer === 'more');
+  $('#menuDrawer').classList.toggle('open', drawer === 'menu');
+  show($('#scrim'), !!drawer);
+}
+$('#scrim').onclick = () => openDrawer(null);
+$('#sheetTabs').onclick = e => { const st = e.target.dataset.st; if (st) openDrawer('sheet', st); };
+$('#dock').onclick = () => openDrawer('sheet', sheet);
+$('#mAll').onclick = () => { openDrawer(null); selectAll(); };
+$('#mPhoto').onclick = e => { if (e.target.dataset.m) { openDrawer(null); $('#phMenu').onclick(e); } };
+// swipes: up on the dock opens the sheet; down (or right, for the landscape side sheet) on a grab handle closes it
+let swipe = null; // the finger usually ends outside the handle, so the end is watched on window
+$('#dock').addEventListener('pointerdown', e => { swipe = { id: e.pointerId, x: e.clientX, y: e.clientY, open: true }; });
+for (const g of document.querySelectorAll('.drawer .grab, #sheetTabs')) g.addEventListener('pointerdown', e => { swipe = { id: e.pointerId, x: e.clientX, y: e.clientY }; });
+addEventListener('pointerup', e => {
+  if (swipe?.id !== e.pointerId) return;
+  const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+  if (swipe.open ? dy < -30 : Math.max(dx, dy) > 40) openDrawer(swipe.open ? 'sheet' : null, sheet);
+  swipe = null;
+});
+phoneMQ.addEventListener('change', applyPhone);
+
 // ---------- loop ----------
 function resize() {
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
   // editor: put the view centre in the middle of the free area between the side panels
-  const st = mode === 'editor' && $('#editor .stage').getBoundingClientRect();
+  const st = (mode === 'editor' || (mode === 'player' && isPhone)) && $(`#${mode} .stage`).getBoundingClientRect();
   if (st && st.width) camera.setViewOffset(innerWidth, innerHeight,
     innerWidth / 2 - (st.left + st.width / 2), innerHeight / 2 - (st.top + st.height / 2), innerWidth, innerHeight);
   else camera.clearViewOffset();
@@ -1760,7 +1845,7 @@ function resize() {
   if (mode === 'photoImp') fitImp();
 }
 addEventListener('resize', resize);
-resize();
+applyPhone(); // also calls resize()
 // ✓/✕ float to the right of the pending ghost (left if no room), kept inside the free stage area
 const gBox = new THREE.Box3(), gV = new THREE.Vector3();
 function placeGhostBtns() {
@@ -1775,8 +1860,9 @@ function placeGhostBtns() {
     const sx = (gV.x + 1) / 2 * innerWidth, sy = (1 - gV.y) / 2 * innerHeight;
     x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy);
   }
-  const st = $('#editor .stage').getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight, gap = 14;
-  const act = $('#actBar'), bottom = act.classList.contains('hidden') ? st.bottom : Math.min(st.bottom, act.getBoundingClientRect().top);
+  const r = $('#editor .stage').getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight, gap = 14;
+  const st = { top: r.top, right: r.right, left: isPhone ? Math.max(r.left, $('#tools').getBoundingClientRect().right) : r.left }; // phone: right of the toolbar
+  const bottom = Math.min(r.bottom, ...['#actBar', '#dpad'].map($).filter(x => x.offsetParent).map(x => x.getBoundingClientRect().top));
   let x = x1 + gap;
   if (x + w > st.right - 8 && x0 - gap - w >= st.left + 8) x = x0 - gap - w;
   x = Math.min(Math.max(x, st.left + 8), st.right - 8 - w);
