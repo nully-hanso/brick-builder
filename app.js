@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import * as L from './logic.js?v=5'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
+import * as L from './logic.js?v=6'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
 
 const PH = 0.4, STUD_R = 0.3, STUD_H = 0.17, DROP = 6;
 const $ = s => document.querySelector(s);
@@ -100,9 +100,10 @@ function partMaterial(part, color) {
   const m = matCache.get(k), c = colorMat(color);
   return [m, m, c, c, m, m];
 }
-function placeObj(o, b, part) {
-  o.rotation.y = b.rot ? Math.PI / 2 : 0;
-  o.position.set(b.x, b.y * PH, b.z + (b.rot ? part.w : 0));
+function placeObj(o, b, part) { // the turned part's min corner lands on (x, z)
+  const r = b.rot || 0;
+  o.rotation.y = r * Math.PI / 2;
+  o.position.set(b.x + (r === 2 ? part.w : r === 3 ? part.d : 0), b.y * PH, b.z + (r === 1 ? part.w : r === 2 ? part.d : 0));
 }
 function makeMesh(b, part = getPart(b.partId)) {
   const { geo, edges } = partGeometry(part);
@@ -113,11 +114,28 @@ function makeMesh(b, part = getPart(b.partId)) {
   return m;
 }
 
-// baseplate: not part of the build steps
+// baseplate: not part of the build steps. n = 0: a faint stud grid floor that fades out around the view centre.
 let base = null;
+const floorMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, uniforms: { uC: { value: new THREE.Vector3() }, uR: { value: 30 } },
+  vertexShader: 'varying vec3 vW; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+  fragmentShader: `uniform vec3 uC; uniform float uR; varying vec3 vW;
+    void main() {
+      vec2 g = abs(fract(vW.xz - 0.5) - 0.5) / fwidth(vW.xz);
+      float line = 1.0 - min(min(g.x, g.y), 1.0), fade = 1.0 - smoothstep(uR * 0.25, uR, distance(vW.xz, uC.xz));
+      gl_FragColor = vec4(0.42, 0.5, 0.6, 0.06 * fade + 0.4 * line * fade);
+    }`,
+});
 function makeBaseplate(n) {
   if (base?.n === n) return base;
   if (base) scene.remove(base.group);
+  if (!n) {
+    const group = new THREE.Group(), top = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000).rotateX(-Math.PI / 2), floorMat);
+    top.userData.base = true;
+    group.add(top);
+    scene.add(group);
+    return (base = { n, group, top });
+  }
   const group = new THREE.Group(), mat = new THREE.MeshStandardMaterial({ color: '#5aa35f', roughness: 0.6 });
   const top = new THREE.Mesh(new THREE.BoxGeometry(n, 0.3, n).translate(n / 2, -0.15, n / 2), mat);
   const studs = new THREE.InstancedMesh(studGeo, mat, n * n), m4 = new THREE.Matrix4();
@@ -168,12 +186,99 @@ const sizeLabel = p => p.kind === 'box' ? `${p.w}×${p.d}×${p.h}` : `${p.w}×${
 // ---------- screens ----------
 let mode = 'home';
 function go(m) {
+  if (m === 'home' && !unlocked) m = 'kids'; // the grown-up screens need the PIN first
   mode = m;
-  for (const s of ['home', 'editor', 'register', 'player']) show($('#' + s), s === m);
+  for (const s of ['kids', 'home', 'editor', 'register', 'player']) show($('#' + s), s === m);
+  if (m === 'kids') renderKids();
   ghost.visible = false;
   if (m === 'home') renderHome();
   resize();
 }
+
+// ---------- child home (설명서 고르기) and the grown-up lock ----------
+let unlocked = false; // lasts until "설명서 화면으로" or a reload
+function renderKids() {
+  const list = $('#kidsList'), builds = data.builds.filter(b => b.bricks.length).sort((a, c) => c.updated - a.updated);
+  list.innerHTML = builds.length ? '' : '<p class="hint" style="font-size:22px">아직 설명서가 없어요</p><p class="hint">어른이 "편집 모드"에서 만들어 줄 수 있어요</p>';
+  for (const b of builds) {
+    const el = document.createElement('button');
+    el.className = 'kcard';
+    el.innerHTML = '<img alt=""><b></b><small></small>';
+    if (b.thumb) el.querySelector('img').src = b.thumb;
+    el.querySelector('b').textContent = b.name;
+    el.querySelector('small').textContent = `${L.stepCount(b.bricks)}단계`;
+    el.onclick = () => { openEditor(b); openPlayer(true); };
+    list.append(el);
+  }
+}
+// shortcut: the PIN is stored in plain text: it is a child lock, not security
+const PIN_KEY = 'brickBuilder.pin';
+const pin = { step: 'enter', buf: '', first: '', answer: 0, then: null };
+function openPin(step, then) {
+  Object.assign(pin, { step, buf: '', first: '', then });
+  show($('#pinForgotBox'), false);
+  show($('#pinKeys'), true);
+  show($('#pinDots'), true);
+  show($('#pinForgot'), step === 'enter');
+  renderPin();
+  show($('#pin'), true);
+}
+function renderPin(msg) {
+  $('#pinMsg').textContent = msg || { enter: '편집 모드 비밀번호를 눌러 주세요', set1: '편집 모드 비밀번호 4자리를 정해 주세요', set2: '한 번 더 눌러 주세요' }[pin.step];
+  $('#pinDots').querySelectorAll('i').forEach((d, k) => d.classList.toggle('on', k < pin.buf.length));
+}
+function shakePin(msg) {
+  pin.buf = '';
+  const c = $('.pincard');
+  c.classList.remove('shake'); void c.offsetWidth; c.classList.add('shake');
+  renderPin(msg);
+}
+function pinDone() {
+  const v = pin.buf;
+  if (pin.step === 'enter') {
+    if (v !== localStorage.getItem(PIN_KEY)) return shakePin('틀렸어요. 다시 눌러 주세요');
+  } else if (pin.step === 'set1') {
+    Object.assign(pin, { step: 'set2', first: v, buf: '' });
+    return renderPin();
+  } else if (v !== pin.first) {
+    pin.step = 'set1';
+    return shakePin('서로 달라요. 처음부터 다시 정해 주세요');
+  } else {
+    try { localStorage.setItem(PIN_KEY, v); } catch { return shakePin('저장하지 못했어요'); }
+  }
+  show($('#pin'), false);
+  pin.then?.();
+}
+$('#pinKeys').onclick = e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.k === 'cancel') return show($('#pin'), false);
+  if (b.dataset.k === 'back') pin.buf = pin.buf.slice(0, -1);
+  else if (pin.buf.length < 4) pin.buf += b.textContent;
+  renderPin();
+  if (pin.buf.length === 4) setTimeout(pinDone, 150); // let the 4th dot show first
+};
+function askGrownUp(msg) {
+  const a = 12 + Math.floor(Math.random() * 8), b = 3 + Math.floor(Math.random() * 7);
+  pin.answer = a * b;
+  $('#pinQ').textContent = `${a} × ${b} = ?`;
+  $('#pinA').value = '';
+  show($('#pinKeys'), false);
+  show($('#pinDots'), false);
+  show($('#pinForgot'), false);
+  show($('#pinForgotBox'), true);
+  renderPin(msg || '어른 확인: 문제를 풀면 새 비밀번호를 정할 수 있어요');
+}
+$('#pinForgot').onclick = () => askGrownUp();
+$('#pinACancel').onclick = () => show($('#pin'), false);
+$('#pinAOk').onclick = () => {
+  if (+$('#pinA').value === pin.answer) return openPin('set1', pin.then);
+  askGrownUp();
+  shakePin('답이 달라요. 새 문제를 풀어 주세요');
+};
+$('#editModeBtn').onclick = () => openPin(localStorage.getItem(PIN_KEY) ? 'enter' : 'set1', () => { unlocked = true; go('home'); });
+$('#pinChange').onclick = () => openPin('set1', () => alert('비밀번호를 바꿨어요'));
+$('#toKids').onclick = () => { unlocked = false; go('kids'); };
 
 // ---------- home ----------
 function renderHome() {
@@ -192,7 +297,7 @@ function renderHome() {
     el.onclick = e => {
       const a = e.target.dataset?.a;
       if (a === 'edit') openEditor(b);
-      if (a === 'play') { openEditor(b); openPlayer(); }
+      if (a === 'play') { openEditor(b); openPlayer(false); }
       if (a === 'rename') {
         const n = prompt('새 이름', b.name);
         if (n?.trim()) { b.name = n.trim(); persist(); renderHome(); }
@@ -204,7 +309,7 @@ function renderHome() {
     list.append(el);
   }
 }
-let newSize = 32;
+let newSize = 0;
 $('#newBtn').onclick = () => show($('#newSize'), true);
 $('#newSize').onclick = e => {
   const s = e.target.dataset.size;
@@ -227,14 +332,14 @@ $('#exportBtn').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 };
 const num = v => Number.isFinite(v);
-const validBrick = b => b && typeof b.partId === 'string' && typeof b.color === 'string' && [b.x, b.y, b.z, b.step].every(num) && (b.rot === 0 || b.rot === 1);
+const validBrick = b => b && typeof b.partId === 'string' && typeof b.color === 'string' && [b.x, b.y, b.z, b.step].every(num) && [0, 1, 2, 3].includes(b.rot);
 $('#importFile').onchange = async e => {
   const f = e.target.files[0];
   e.target.value = '';
   if (!f) return;
   let inc;
   try { inc = JSON.parse(await f.text()); } catch { return alert('백업 파일을 읽을 수 없어요.'); }
-  const builds = (Array.isArray(inc.builds) ? inc.builds : []).filter(b => b && typeof b.name === 'string' && Array.isArray(b.bricks) && [16, 32].includes(b.size));
+  const builds = (Array.isArray(inc.builds) ? inc.builds : []).filter(b => b && typeof b.name === 'string' && Array.isArray(b.bricks) && [0, 16, 32].includes(b.size));
   const parts = (Array.isArray(inc.parts) ? inc.parts : []).filter(p => p && typeof p.id === 'string' && L.KIND_KO[p.kind] && [p.w, p.d, p.h].every(num));
   if (!builds.length && !parts.length) return alert('불러올 작품이나 부품이 없어요.');
   if (!confirm(`작품 ${builds.length}개, 내 부품 ${parts.length}개를 지금 데이터에 합칠까요?`)) return;
@@ -244,7 +349,9 @@ $('#importFile').onchange = async e => {
   }
   for (const b of builds) {
     const dup = data.builds.some(x => x.id === b.id);
-    data.builds.push({ ...b, id: dup ? uid() : b.id || uid(), name: dup ? b.name + ' (불러옴)' : b.name, bricks: b.bricks.filter(validBrick), updated: b.updated || Date.now() });
+    const objs = v => (Array.isArray(v) ? v.filter(x => x && typeof x.id === 'string') : []);
+    const refs = L.pruneRefs(b.bricks.filter(validBrick), objs(b.groups), objs(b.links));
+    data.builds.push({ ...b, id: dup ? uid() : b.id || uid(), name: dup ? b.name + ' (불러옴)' : b.name, ...refs, updated: b.updated || Date.now() });
   }
   persist();
   renderHome();
@@ -255,11 +362,14 @@ let build = null, tool = 'place', curPartId = 'brick-2x4', curColor = '#C91A09',
 let undoStack = [], redoStack = [];
 let pending = null, pendingOk = false, lastHit = null; // place tool: ghost waiting for 놓기 ✓
 let selected = new Set(); // select tool: indices into build.bricks
+let viewStep = null; // 단계 보기: show steps 1..viewStep only (null = everything)
+let floating = new Set(), lastTap = null; // lastTap: {i, t, k} for drilling into groups
 
 function openEditor(b) {
   if (build !== b) { undoStack = []; redoStack = []; }
   build = b;
-  pending = null; selected = new Set();
+  b.groups ||= []; b.links ||= [];
+  pending = null; selected = new Set(); viewStep = null;
   makeBaseplate(b.size).group.visible = true;
   controls.enabled = true;
   $('#edName').textContent = b.name;
@@ -272,31 +382,46 @@ function openEditor(b) {
   resize();
 }
 const selHaloMat = new THREE.MeshBasicMaterial({ color: '#00b7ff', side: THREE.BackSide, transparent: true, depthWrite: false });
+const stepHaloMat = new THREE.MeshBasicMaterial({ color: '#ffd23f', side: THREE.BackSide, transparent: true, depthWrite: false });
+const floatHaloMat = new THREE.MeshBasicMaterial({ color: '#ff2a2a', side: THREE.BackSide, transparent: true, depthWrite: false });
+function addHalo(m, part, mat, t) {
+  // backface shell a fixed t thicker on every side: an outline that reads on any brick color
+  const h = L.heightOf(part) * PH, halo = new THREE.Mesh(partGeometry(part).geo, mat);
+  halo.scale.set((part.w + 2 * t) / part.w, (h + 2 * t) / h, (part.d + 2 * t) / part.d);
+  halo.position.set(-t, -t, -t);
+  m.add(halo);
+}
+function hiddenTest() { // hidden groups hide their bricks in the editor only (never in the player)
+  const hid = new Set(build.groups.filter(g => g.hidden).map(g => g.id));
+  return b => hid.size > 0 && L.groupPath(build.groups, b.g).some(id => hid.has(id));
+}
 function syncWorld() {
   world.clear();
   world.rotation.y = 0;
   world.position.set(0, 0, 0);
+  floating = new Set(L.floatingBricks(build.bricks, getPart, build.size));
+  const hidden = hiddenTest();
   build.bricks.forEach((b, i) => {
     const part = getPart(b.partId);
-    if (!part) return;
+    if (!part || hidden(b) || (viewStep !== null && b.step >= viewStep)) return;
     const m = makeMesh(b, part);
     m.userData.idx = i;
-    if (selected.has(i)) {
-      // backface shell a fixed 0.08 thicker on every side: an outline that reads on any brick color
-      const h = L.heightOf(part) * PH, t = 0.08, halo = new THREE.Mesh(partGeometry(part).geo, selHaloMat);
-      halo.scale.set((part.w + 2 * t) / part.w, (h + 2 * t) / h, (part.d + 2 * t) / part.d);
-      halo.position.set(-t, -t, -t);
-      m.add(halo);
-    }
+    if (selected.has(i)) addHalo(m, part, selHaloMat, 0.08);
+    if (floating.has(i)) addHalo(m, part, floatHaloMat, selected.has(i) ? 0.045 : 0.08);
+    else if (viewStep !== null && b.step === viewStep - 1 && !selected.has(i)) addHalo(m, part, stepHaloMat, 0.08);
     world.add(m);
   });
+  if (!build.size) base.group.position.y = L.groundLevel(build.bricks, 0) * PH;
+  $('#floatPill').textContent = `⚠ 공중에 뜬 블록 ${floating.size}개`;
+  show($('#floatPill'), mode === 'editor' && floating.size > 0);
   refreshGhost();
   updateActBar();
 }
 function fitView(resetAngle) {
   const box = new THREE.Box3();
   for (const m of world.children) box.expandByObject(m);
-  if (box.isEmpty()) box.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(build.size, 0.5, build.size));
+  const n = build.size || 12, o = build.size ? 0 : -6;
+  if (box.isEmpty()) box.set(new THREE.Vector3(o, 0, o), new THREE.Vector3(o + n, 0.5, o + n));
   const c = box.getCenter(new THREE.Vector3()), r = Math.max(2, box.getBoundingSphere(new THREE.Sphere()).radius);
   const v = THREE.MathUtils.degToRad(camera.fov), hf = 2 * Math.atan(Math.tan(v / 2) * camera.aspect);
   const dir = camera.position.clone().sub(controls.target);
@@ -306,7 +431,7 @@ function fitView(resetAngle) {
 }
 $('#fitBtn').onclick = () => fitView();
 
-const snapshot = () => JSON.stringify({ bricks: build.bricks, oneStep: build.oneStep, stepClosed: build.stepClosed });
+const snapshot = () => JSON.stringify({ bricks: build.bricks, groups: build.groups, links: build.links, oneStep: build.oneStep, stepClosed: build.stepClosed });
 function commit(fn) {
   undoStack.push(snapshot());
   if (undoStack.length > 300) undoStack.shift();
@@ -315,11 +440,14 @@ function commit(fn) {
   afterChange();
 }
 function afterChange() {
+  Object.assign(build, L.pruneRefs(build.bricks, build.groups, build.links)); // drops emptied groups/links
   build.bricks = L.compactSteps(build.bricks); // keeps order and length, so selected indices stay valid
+  if (viewStep !== null && viewStep >= L.stepCount(build.bricks)) viewStep = null;
   build.updated = Date.now();
   persist();
   syncWorld();
   updateStepUI();
+  if (tab === 'group' || tab === 'link') renderPalette();
 }
 function undoRedo(from, to) {
   if (!from.length) return;
@@ -342,12 +470,28 @@ function updateStepUI() {
   $('#nextStep').disabled = open || !total;
   $('#secInfo').textContent = `구간 ${Math.max(1, L.sections(build.bricks).length)}개`;
   $('#autoSec').disabled = !total;
+  $('#reorderBtn').disabled = total < 2;
+  const sv = $('#stepView');
+  sv.max = Math.max(1, total); sv.value = viewStep ?? total; sv.disabled = total < 2;
+  $('#stepViewN').textContent = `${viewStep ?? total}/${total}`;
   $('#undoBtn').disabled = !undoStack.length;
   $('#redoBtn').disabled = !redoStack.length;
 }
 $('#oneStep').onchange = e => commit(() => { build.oneStep = e.target.checked; build.stepClosed = true; });
 $('#nextStep').onclick = () => commit(() => { build.stepClosed = true; });
 $('#autoSec').onclick = () => commit(() => { build.bricks = L.autoSections(build.bricks); });
+$('#reorderBtn').onclick = () => { commit(() => { build.bricks = L.reorderBottomUp(build.bricks, getPart, build.size); }); toast('순서를 다시 정했어요'); };
+$('#stepView').oninput = e => {
+  const v = +e.target.value;
+  viewStep = v >= L.stepCount(build.bricks) ? null : v;
+  syncWorld();
+  updateStepUI();
+};
+function stepAct(fn, failMsg) {
+  const r = fn(build.bricks, selIdx());
+  if (!r) return toast(failMsg);
+  commit(() => { build.bricks = r; });
+}
 
 let toastTimer;
 function toast(msg) {
@@ -387,7 +531,7 @@ function showGhost(c, part, ok) {
 function snapFor(hit, b) { // where brick-like b (partId, rot) lands for this hit
   const part = getPart(b.partId), fp = L.footprint(part, b.rot);
   let info;
-  if (hit.object.userData.base) info = { onBase: true, point: hit.point };
+  if (hit.object.userData.base) info = { onBase: true, point: hit.point, ground: L.groundLevel(build.bricks, build.size) };
   else {
     const hb = hit.object.userData.brick, bp = getPart(hb.partId), bf = L.footprint(bp, hb.rot);
     info = { point: hit.point, normal: hit.face.normal.clone().transformDirection(hit.object.matrixWorld),
@@ -410,7 +554,7 @@ function confirmPending() {
   if (!pending || !pendingOk) return;
   const last = lastStep(), c = pending;
   const step = build.oneStep || build.stepClosed || last < 0 ? last + 1 : last;
-  pending = null; lastHit = null;
+  pending = null; lastHit = null; viewStep = null; // placing always shows the whole build again
   commit(() => { build.bricks.push({ ...c, step }); build.stepClosed = false; });
 }
 
@@ -433,7 +577,7 @@ function nudge(dir) {
 }
 function rotateAct() {
   if (pending) { pending = L.rotatedInPlace(pending); lastHit = null; refreshGhost(); updateActBar(); return; }
-  if (selected.size) tryMove(selIdx().map(i => L.rotatedInPlace(build.bricks[i])), '여기서는 돌릴 수 없어요');
+  if (selected.size) tryMove(L.rotatedGroup(selIdx().map(i => build.bricks[i]), getPart), '여기서는 돌릴 수 없어요');
 }
 function deleteSel() {
   if (!selected.size) return;
@@ -441,8 +585,37 @@ function deleteSel() {
   selected = new Set();
   commit(() => { build.bricks = build.bricks.filter((_, i) => !drop.has(i)); });
 }
+// Several bricks: copies (with their group subtree recreated) go to the first spot that fits, then get selected.
+function placeCopies(copies, groups, tries, failMsg) {
+  const spot = tries.map(([dx, dy, dz]) => copies.map(c => L.shifted(c, dx, dy, dz)))
+    .find(mv => mv.every((m, j) => L.canPlace(build.bricks.concat(mv.filter((_, k) => k !== j)), m, getPart, build.size)));
+  if (!spot) return toast(failMsg);
+  const last = lastStep(), steps = new Map([...new Set(spot.map(b => b.step))].sort((a, b) => a - b).map((s, k) => [s, last + 1 + k]));
+  const n = build.bricks.length;
+  selected = new Set(spot.map((_, k) => n + k));
+  commit(() => {
+    build.groups.push(...groups);
+    build.bricks.push(...spot.map(({ sec, ...b }) => ({ ...b, step: steps.get(b.step) })));
+    build.stepClosed = true;
+  });
+}
+function boxOf(list) {
+  const f = list.map(b => ({ b, p: getPart(b.partId) })).map(({ b, p }) => ({ b, h: L.heightOf(p), ...L.footprint(p, b.rot) }));
+  const span = (lo, hi) => Math.max(...f.map(hi)) - Math.min(...f.map(lo));
+  return { W: span(o => o.b.x, o => o.b.x + o.w), D: span(o => o.b.z, o => o.b.z + o.d), H: span(o => o.b.y, o => o.b.y + o.h) };
+}
+function mirrorSel(dir) {
+  const f = controls.target.clone().sub(camera.position), ax = L.viewAxes(f.x, f.z);
+  const [sx, sz] = dir === 'lr' ? ax.right : ax.up.map(v => -v); // 좌우: to the screen's right; 앞뒤: toward the viewer
+  const idx = selIdx().sort((a, b) => a - b), { copies, groups } = L.duplicateNodes(build.bricks, build.groups, idx, uid, ' (거울)');
+  placeCopies(L.mirrored(copies, getPart, sx ? 'x' : 'z', sx || sz), groups, [[0, 0, 0]], '자리가 없어요');
+}
 function duplicateSel() {
-  if (selected.size !== 1) return toast('복제는 블록 하나만 골라 주세요');
+  if (selected.size > 1) {
+    const idx = selIdx().sort((a, b) => a - b), { copies, groups } = L.duplicateNodes(build.bricks, build.groups, idx, uid);
+    const { W, D, H } = boxOf(copies);
+    return placeCopies(copies, groups, [[W, 0, 0], [-W, 0, 0], [0, 0, D], [0, 0, -D], [0, H, 0]], '복제할 자리가 없어요');
+  }
   const b = build.bricks[selIdx()[0]], fp = L.footprint(getPart(b.partId), b.rot), h = L.heightOf(getPart(b.partId));
   const tries = [[fp.w, 0, 0], [-fp.w, 0, 0], [0, 0, fp.d], [0, 0, -fp.d], [0, h, 0]].map(([dx, dy, dz]) => L.shifted(b, dx, dy, dz));
   const spot = tries.find(c => L.canPlace(build.bricks, c, getPart, build.size)) || tries[0];
@@ -464,8 +637,14 @@ function updateActBar() {
   bar.classList.toggle('pending', isPending);
   bar.classList.toggle('sel', isSel);
   $('#ghostBtns [data-act="confirm"]').disabled = !pendingOk;
-  bar.querySelector('[data-act="dup"]').disabled = selected.size !== 1;
   if (isSel) {
+    const sel = selIdx().map(i => build.bricks[i]), l0 = sel[0].link;
+    show(bar.querySelector('[data-act="group"]'), selected.size > 1);
+    bar.querySelector('[data-act="link"]').disabled = !!l0 && sel.every(b => b.link === l0);
+    show(bar.querySelector('[data-act="unlink"]'), sel.some(b => b.link));
+    const ss = sel.map(b => b.step), lo = Math.min(...ss) + 1, hi = Math.max(...ss) + 1;
+    $('#selStep').textContent = lo === hi ? `단계 ${lo}` : `단계 ${lo}–${hi}`;
+    show(bar.querySelector('[data-act="stepSplit"]'), [...new Set(ss)].some(s => build.bricks.filter(b => b.step === s).length > 1));
     const s = build.bricks[selIdx()[0]].step, secBtn = bar.querySelector('[data-act="sec"]');
     const steps = [...new Set(build.bricks.map(b => b.step))].sort((a, b) => a - b);
     const on = s !== steps[0] && L.sections(build.bricks).some(x => steps[x.start] === s);
@@ -486,11 +665,20 @@ $('#ghostBtns').onclick = $('#actBar').onclick = e => {
   else if (a === 'delete') deleteSel();
   else if (a === 'rotate') rotateAct();
   else if (a === 'dup') duplicateSel();
+  else if (a === 'mirrorLR' || a === 'mirrorFB') mirrorSel(a === 'mirrorLR' ? 'lr' : 'fb');
+  else if (a === 'group') groupSel();
+  else if (a === 'stepEarlier') stepAct((bs, ix) => L.moveSteps(bs, ix, -1), '더 앞으로 갈 수 없어요');
+  else if (a === 'stepLater') stepAct((bs, ix) => L.moveSteps(bs, ix, 1), '더 뒤로 갈 수 없어요');
+  else if (a === 'stepMerge') stepAct(L.mergePrev, '앞 단계가 없어요');
+  else if (a === 'stepSplit') stepAct(L.splitSteps, '');
+  else if (a === 'link') linkSel();
+  else if (a === 'unlink') unlinkSel();
   else if (a) nudge(a);
 };
 addEventListener('keydown', e => {
   if (mode !== 'editor' || e.target.closest?.('input')) return;
   const k = e.key, cmd = e.metaKey || e.ctrlKey;
+  if (cmd && k.toLowerCase() === 'a') { e.preventDefault(); selectAll(); return; }
   if (cmd && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? undoRedo(redoStack, undoStack) : undoRedo(undoStack, redoStack); return; }
   if (cmd) return;
   const arrows = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', PageUp: 'raise', PageDown: 'lower' };
@@ -515,7 +703,10 @@ function leaveEditor() {
   persist();
 }
 $('#edHome').onclick = () => { leaveEditor(); go('home'); };
-$('#edPlay').onclick = () => { leaveEditor(); openPlayer(); };
+$('#edPlay').onclick = () => {
+  if (floating.size && !confirm(`공중에 뜬 블록이 ${floating.size}개 있어요. 그래도 볼까요?`)) return;
+  leaveEditor(); openPlayer(false);
+};
 
 // palette
 $('#palToggle').onclick = () => {
@@ -537,6 +728,7 @@ function partButton(p) {
   b.querySelector('img').src = partIcon(p, p.color || curColor);
   b.querySelector('span').textContent = p.custom ? p.name : sizeLabel(p);
   b.onclick = () => {
+    if (tool === 'select' && selected.size) { curPartId = p.id; swapPart(p.id); renderPalette(); return; } // swap, don't pick
     curPartId = p.id;
     if (p.color) curColor = p.color;
     if (tool !== 'place') setTool('place');
@@ -548,7 +740,7 @@ function partButton(p) {
 function pickColor(hex) {
   curColor = hex;
   if (tool === 'select' && selected.size) {
-    const idx = selIdx().filter(i => build.bricks[i].color !== hex);
+    const idx = L.linkExpand(build.bricks, build.links, selIdx(), 'color').filter(i => build.bricks[i].color !== hex);
     if (idx.length) commit(() => idx.forEach(i => { build.bricks[i] = { ...build.bricks[i], color: hex }; }));
   }
   pendingPartChanged();
@@ -558,7 +750,9 @@ function renderPalette() {
   document.querySelectorAll('#palette .tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === tab));
   const grid = $('#partGrid');
   grid.innerHTML = '';
-  if (tab === 'mine') {
+  if (tab === 'group') renderGroups(grid);
+  else if (tab === 'link') renderLinks(grid);
+  else if (tab === 'mine') {
     const add = document.createElement('button');
     add.className = 'part wide primary';
     add.textContent = '＋ 사진으로 부품 등록';
@@ -601,17 +795,18 @@ function setRay(e) {
   ndc.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
   ray.setFromCamera(ndc, camera);
 }
-function pick(e, skip) {
+function pick(e, skip = []) {
   setRay(e);
-  return ray.intersectObjects([base.top, ...world.children.filter(m => m !== skip)], false)[0] || null;
+  scene.updateMatrixWorld(); // meshes rebuilt by syncWorld since the last frame
+  return ray.intersectObjects([base.top, ...world.children.filter(m => !skip.includes(m))], false)[0] || null;
 }
 function endDrag(apply) {
   const d = edDrag;
   edDrag = null;
   if (d.kind === 'brick') {
-    d.mesh.visible = true;
     ghost.visible = false;
-    if (apply && d.cand && d.ok) commit(() => { build.bricks[d.idx] = d.cand; });
+    if (apply && d.moved && d.ok) commit(() => d.idxs.forEach((i, j) => { build.bricks[i] = d.moved[j]; }));
+    else if (d.moved !== undefined) syncWorld(); // put dragged meshes back
     else refreshGhost();
   }
   controls.enabled = true;
@@ -638,9 +833,11 @@ view.addEventListener('pointerdown', e => {
   setRay(e);
   if (pending && ghost.visible && ray.intersectObject(ghost, false).length) {
     edDrag = { kind: 'ghost', start };
-  } else if (tool === 'select' && selected.size === 1) {
+  } else if (tool === 'select' && selected.size) {
     const mesh = pick(e)?.object;
-    if (mesh?.userData.idx !== undefined && selected.has(mesh.userData.idx)) edDrag = { kind: 'brick', start, mesh, idx: mesh.userData.idx };
+    if (mesh?.userData.idx !== undefined && selected.has(mesh.userData.idx)) {
+      edDrag = { kind: 'brick', start, idx: mesh.userData.idx, idxs: selIdx(), meshes: world.children.filter(m => selected.has(m.userData.idx)) };
+    }
   }
   if (edDrag) controls.enabled = false;
 }, true);
@@ -650,19 +847,46 @@ view.addEventListener('pointermove', e => {
   if (!edDrag || e.pointerId !== edDrag.start.pointerId || !tap?.moved) return;
   edDrag.start.x = e.clientX; edDrag.start.y = e.clientY;
   if (edDrag.kind === 'ghost') { const hit = pick(e); if (hit) pendingAt(hit); return; }
-  edDrag.mesh.visible = false;
-  const hit = pick(e, edDrag.mesh), b = build.bricks[edDrag.idx];
-  if (!hit) { ghost.visible = false; edDrag.cand = null; return; }
-  edDrag.cand = snapFor(hit, b);
-  edDrag.ok = L.validMove(build.bricks, [edDrag.idx], [edDrag.cand], getPart, build.size);
-  showGhost(edDrag.cand, getPart(b.partId), edDrag.ok);
+  // the selection follows the finger; where it can't go it stays put and a red ghost of the grabbed brick shows the spot
+  const d = edDrag, hit = pick(e, d.meshes), b = build.bricks[d.idx];
+  if (!hit) { ghost.visible = false; d.moved = null; return; }
+  const c = snapFor(hit, b), dx = c.x - b.x, dz = c.z - b.z;
+  let dy = c.y - b.y;
+  if (hit.object.userData.base) { // on the floor the selection's lowest brick (not the grabbed one) lands on the ground
+    const rest = build.bricks.filter((_, i) => !selected.has(i));
+    dy = rest.length || build.size ? L.groundLevel(rest, build.size) - Math.min(...d.idxs.map(i => build.bricks[i].y)) : 0;
+    c.y = b.y + dy;
+  }
+  d.moved = d.idxs.map(i => L.shifted(build.bricks[i], dx, dy, dz));
+  d.ok = L.validMove(build.bricks, d.idxs, d.moved, getPart, build.size);
+  for (const m of d.meshes) placeObj(m, d.ok ? L.shifted(m.userData.brick, dx, dy, dz) : m.userData.brick, getPart(m.userData.brick.partId));
+  if (d.ok) ghost.visible = false; else showGhost(c, getPart(b.partId), false);
 });
+// Select tool tap (Figma-like): a brick selects its outermost group; tapping inside the current selection (or a quick
+// double tap) goes one group deeper, down to the single brick; tapping a selected brick at the last level removes it.
+// A double tap only changes the tapped unit, so single bricks from different groups can be gathered.
+// Tapping an unselected brick adds its outermost group that doesn't overlap the selection, so several groups can be gathered.
 function handleTap(e) {
   const hit = pick(e);
   if (tool === 'place') { if (hit) pendingAt(hit); return; }
   const i = hit?.object.userData.idx;
-  if (i === undefined) selected = new Set();
-  else selected.has(i) ? selected.delete(i) : selected.add(i);
+  if (i === undefined) { selected = new Set(); lastTap = null; return syncWorld(); }
+  const levels = L.selectLevels(build.bricks, build.groups, i), now = performance.now();
+  const same = lv => lv.length === selected.size && lv.every(j => selected.has(j));
+  let k;
+  if (lastTap?.i === i && lastTap.k >= 0 && now - lastTap.t < 350) { // double tap: swap that unit for its next level, keep the rest
+    levels[lastTap.k].forEach(j => selected.delete(j));
+    levels[k = Math.min(lastTap.k + 1, levels.length - 1)].forEach(j => selected.add(j));
+  }
+  else if (!selected.has(i)) { // add its largest unit that doesn't overlap the selection (siblings inside an opened group)
+    k = levels.findIndex(lv => !lv.some(j => selected.has(j)));
+    levels[k].forEach(j => selected.add(j));
+  } else {
+    const cur = levels.findIndex(same);
+    if (cur >= 0 && cur < levels.length - 1) selected = new Set(levels[k = cur + 1]);
+    else { k = -1; levels.find(lv => lv.every(j => selected.has(j))).forEach(j => selected.delete(j)); }
+  }
+  lastTap = { i, t: now, k };
   syncWorld();
 }
 function pointerEnd(e, ok) {
@@ -676,6 +900,94 @@ function pointerEnd(e, ok) {
 }
 addEventListener('pointerup', e => pointerEnd(e, true));
 addEventListener('pointercancel', e => pointerEnd(e, false));
+
+// ---------- select all, groups, links, part swap ----------
+function selectWith(idxs) {
+  if (tool !== 'select') setTool('select');
+  selected = new Set(idxs);
+  syncWorld();
+}
+function selectAll() { if (build.bricks.length) selectWith(build.bricks.map((_, i) => i)); }
+$('#allBtn').onclick = selectAll;
+$('#floatPill').onclick = () => selectWith(floating);
+function groupSel() {
+  const name = L.nextName(build.groups, '그룹');
+  commit(() => Object.assign(build, L.makeGroup(build.bricks, build.groups, selIdx(), uid(), name)));
+  toast(`"${name}"(으)로 묶었어요`);
+}
+function linkSel() { // joins the link one of the selected bricks already has, else makes a new one
+  const old = selIdx().map(i => build.bricks[i].link).find(Boolean);
+  const id = old || uid();
+  commit(() => {
+    if (!old) build.links.push({ id, name: L.nextName(build.links, '연결'), color: true, shape: true });
+    selIdx().forEach(i => { build.bricks[i] = { ...build.bricks[i], link: id }; });
+  });
+  toast(old ? '연결에 더했어요' : '속성을 연결했어요 (색·모양)');
+}
+function unlinkSel() {
+  commit(() => selIdx().forEach(i => { const { link, ...b } = build.bricks[i]; build.bricks[i] = b; }));
+  toast('연결에서 뺐어요');
+}
+function swapPart(partId) {
+  const r = L.swapParts(build.bricks, L.linkExpand(build.bricks, build.links, selIdx(), 'shape'), partId, getPart, build.size);
+  const changed = r.bricks.some((b, i) => b !== build.bricks[i]);
+  if (changed) commit(() => { build.bricks = r.bricks; });
+  toast(r.skipped ? `${r.skipped}개는 자리가 없어 못 바꿨어요` : changed ? '부품을 바꿨어요' : '이미 같은 부품이에요');
+}
+function listRow(cls, html) {
+  const row = document.createElement('div');
+  row.className = 'lrow ' + cls;
+  row.innerHTML = html;
+  return row;
+}
+function renderGroups(grid) {
+  const G = build.groups;
+  if (!G.length) grid.append(listRow('hint', '블록을 2개 이상 고르고 "그룹으로 묶기"를 눌러 보세요'));
+  const add = (parent, depth) => G.filter(g => (g.parent ?? null) === parent).forEach(g => {
+    const kids = G.some(c => c.parent === g.id);
+    const row = listRow('', `<button data-a="open" class="mini"${kids ? '' : ' style="visibility:hidden"'}>${g.open === false ? '▸' : '▾'}</button>
+      <button data-a="sel" class="name"></button><button data-a="eye" class="mini" aria-label="보이기/숨기기">${g.hidden ? '🙈' : '👁'}</button>
+      <button data-a="ren" class="mini" aria-label="이름 바꾸기">✎</button><button data-a="ungroup" class="mini">풀기</button>`);
+    row.style.paddingLeft = depth * 14 + 'px';
+    row.querySelector('.name').textContent = `${g.name} · ${L.groupMembers(build.bricks, G, g.id).length}`;
+    row.classList.toggle('off', !!g.hidden);
+    row.onclick = e => {
+      const a = e.target.closest('[data-a]')?.dataset.a;
+      if (a === 'open' && kids) { g.open = g.open === false; persist(); renderPalette(); } // view state: not an undo step
+      if (a === 'sel') selectWith(L.groupMembers(build.bricks, G, g.id));
+      if (a === 'eye') { selected = new Set(); commit(() => { build.groups = G.map(x => (x === g ? { ...g, hidden: !g.hidden } : x)); }); }
+      if (a === 'ren') { const n = prompt('그룹 이름', g.name); if (n?.trim()) commit(() => { build.groups = G.map(x => (x === g ? { ...g, name: n.trim() } : x)); }); }
+      if (a === 'ungroup') commit(() => Object.assign(build, L.ungroup(build.bricks, G, g.id)));
+    };
+    grid.append(row);
+    if (g.open !== false) add(g.id, depth + 1);
+  });
+  add(null, 0);
+  const loose = build.bricks.filter(b => !b.g).length;
+  if (G.length && loose) grid.append(listRow('hint', `그룹 없는 블록 ${loose}개`));
+}
+function renderLinks(grid) {
+  if (!build.links.length) grid.append(listRow('hint', '블록을 고르고 "속성 연결하기"를 누르면 색·모양이 함께 바뀌어요'));
+  for (const l of build.links) {
+    const members = build.bricks.map((b, i) => i).filter(i => build.bricks[i].link === l.id);
+    const row = listRow('link', `<span class="dot"></span><button data-a="sel" class="name"></button>
+      <button data-a="color" class="mini">색</button><button data-a="shape" class="mini">모양</button>
+      <button data-a="ren" class="mini" aria-label="이름 바꾸기">✎</button><button data-a="unlink" class="mini">풀기</button>`);
+    row.querySelector('.dot').style.background = build.bricks[members[0]]?.color || '#ccc';
+    row.querySelector('.name').textContent = `${l.name} · ${members.length}개`;
+    row.querySelector('[data-a="color"]').classList.toggle('on', !!l.color);
+    row.querySelector('[data-a="shape"]').classList.toggle('on', !!l.shape);
+    const set = patch => commit(() => { build.links = build.links.map(x => (x === l ? { ...l, ...patch } : x)); });
+    row.onclick = e => {
+      const a = e.target.closest('[data-a]')?.dataset.a;
+      if (a === 'sel') selectWith(members);
+      if (a === 'color' || a === 'shape') set({ [a]: !l[a] });
+      if (a === 'ren') { const n = prompt('연결 이름', l.name); if (n?.trim()) set({ name: n.trim() }); }
+      if (a === 'unlink') commit(() => { build.links = build.links.filter(x => x !== l); });
+    };
+    grid.append(row);
+  }
+}
 
 // ---------- register custom part ----------
 const reg = { part: null, img: null, color: '#A0A5A9', kind: 'brick', w: 2, d: 4, h: 3, nameTouched: false };
@@ -780,7 +1092,9 @@ $('#regDelete').onclick = () => {
 // ---------- player ----------
 const haloMat = new THREE.MeshBasicMaterial({ color: '#ffd23f', side: THREE.BackSide, transparent: true, depthWrite: false });
 let P = null;
-function openPlayer() {
+function openPlayer(fromKids) {
+  show($('#plEdit'), !fromKids);
+  $('#plHome').onclick = () => go(fromKids ? 'kids' : 'home');
   const bricks = L.compactSteps(build.bricks).filter(b => getPart(b.partId));
   if (!bricks.length) return alert('아직 블록이 없어요. 먼저 블록을 놓아 주세요.');
   go('player');
@@ -914,7 +1228,6 @@ $('#plGo').onclick = () => closeCard(true);
 $('#plPrev').onclick = () => (P.card ? closeCard(false) : goStep(Math.round(P.target ?? P.p) - 1));
 $('#plNext').onclick = () => (P.card ? closeCard(true) : goStep(Math.round(P.target ?? P.p) + 1));
 $('#plEdit').onclick = () => openEditor(build);
-$('#plHome').onclick = () => go('home');
 // 단계 막대: bottom = step 1, the fill grows as the model is built. Drag scrubs, tap jumps.
 const plBar = $('#plBar');
 let barDrag = null;
@@ -979,8 +1292,9 @@ renderer.setAnimationLoop(t => {
   const dt = Math.min(0.1, (t - lastT) / 1000);
   lastT = t;
   if (mode === 'editor' || mode === 'player') controls.update();
+  if (base?.n === 0) { floorMat.uniforms.uC.value.copy(controls.target); floorMat.uniforms.uR.value = 12 + camera.position.distanceTo(controls.target) * 1.6; }
   if (mode === 'player' && P) updatePlayer(dt);
   placeGhostBtns();
   if (mode === 'editor' || mode === 'player') renderer.render(scene, camera);
 });
-go('home');
+go('kids');
