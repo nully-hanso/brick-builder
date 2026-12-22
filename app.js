@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import * as L from './logic.js?v=11'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
+import * as L from './logic.js?v=12'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
 
 const PH = 0.4, STUD_R = 0.3, STUD_H = 0.17, DROP = 6;
 const $ = s => document.querySelector(s);
@@ -619,6 +619,9 @@ function snapFor(hit, b) { // where brick-like b (partId, rot) lands for this hi
 function pendingAt(hit) {
   lastHit = hit;
   pending = snapFor(hit, { partId: curPartId, color: curColor, rot: pending?.rot || 0 });
+  if (!L.canPlace(build.bricks, pending, getPart, build.size)) { // something is in the way: climb on top of it
+    pending = L.shifted(pending, 0, L.nextFit(build.bricks, [], [pending], 1, getPart, build.size) || 0, 0);
+  }
   refreshGhost();
   updateActBar();
 }
@@ -649,7 +652,12 @@ function nudge(dir) {
   const [dx, dz] = { up: ax.up, down: ax.up.map(v => -v), right: ax.right, left: ax.right.map(v => -v) }[dir] || [0, 0];
   const list = pending ? [pending] : selIdx().map(i => build.bricks[i]);
   if (!list.length) return;
-  const dy = dir === 'raise' ? layerStep(list) : dir === 'lower' ? -layerStep(list) : 0;
+  const up = dir === 'raise' ? 1 : dir === 'lower' ? -1 : 0;
+  if (up && !pending) {
+    const fit = L.nextFit(build.bricks, selIdx(), list, up, getPart, build.size);
+    return fit ? tryMove(list.map(b => L.shifted(b, 0, fit, 0)), '') : toast(up > 0 ? '위에는 받쳐 줄 블록이 없어요. 다른 블록 위로 끌어 보세요' : '아래에는 놓을 자리가 없어요');
+  }
+  const dy = up * layerStep(list);
   if (pending) { pending = L.shifted(pending, dx, dy, dz); lastHit = null; refreshGhost(); updateActBar(); return; }
   tryMove(list.map(b => L.shifted(b, dx, dy, dz)), '그쪽으로는 옮길 수 없어요');
 }
@@ -962,6 +970,8 @@ view.addEventListener('pointermove', e => {
   }
   d.moved = d.idxs.map(i => L.shifted(build.bricks[i], dx, dy, dz));
   d.ok = L.validMove(build.bricks, d.idxs, d.moved, getPart, build.size);
+  const lift = d.ok ? 0 : L.nextFit(build.bricks, d.idxs, d.moved, 1, getPart, build.size);
+  if (lift) { d.moved = d.moved.map(b => L.shifted(b, 0, lift, 0)); dy += lift; d.ok = true; }
   for (const m of d.meshes) placeObj(m, d.ok ? L.shifted(m.userData.brick, dx, dy, dz) : m.userData.brick, getPart(m.userData.brick.partId));
   if (d.ok) ghost.visible = false; else showGhost(c, getPart(b.partId), false);
 });

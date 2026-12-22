@@ -104,8 +104,25 @@ export function snapFromHit(hit, fw, fd, h, plateH) {
   const b = hit.brick, n = hit.normal, top = (b.y + b.h) * plateH, bot = b.y * plateH;
   if (p.y > top - 0.01 || n.y > 0.5) return { x: cx, y: b.y + b.h, z: cz };
   if (p.y < bot + 0.01 || n.y < -0.5) return { x: cx, y: b.y - h, z: cz };
+  // a bigger part goes on top wherever a smaller one is touched: its studs are too small a target for a finger
+  if (fw >= b.w && fd >= b.d && fw * fd > b.w * b.d) return { x: cx, y: b.y + b.h, z: cz };
   if (Math.abs(n.x) > Math.abs(n.z)) return { x: n.x > 0 ? b.x + b.w : b.x - fw, y: b.y, z: cz };
   return { x: cx, y: b.y, z: n.z > 0 ? b.z + b.d : b.z - fd };
+}
+
+// Nearest height in direction dir (+1 up, -1 down) where bricks[idxs], given as `moved`, fit and are held up. Returns dy or null.
+export function nextFit(bricks, idxs, moved, dir, getPart, size) {
+  const all = bricks.flatMap(b => { const p = getPart(b.partId); return p ? [b.y, b.y + heightOf(p)] : []; });
+  const span = Math.max(0, ...all) - Math.min(0, ...all) + Math.max(...moved.map(b => heightOf(getPart(b.partId))));
+  const drop = new Set(idxs), rest = bricks.filter((_, i) => !drop.has(i)), occ = buildOccupancy(rest, getPart), ground = groundLevel(rest, size);
+  for (let dy = dir; Math.abs(dy) <= span; dy += dir) {
+    const to = moved.map(b => shifted(b, 0, dy, 0));
+    // cheap checks against the other bricks first: this runs on every pointer move of a drag
+    if (to.some(b => overlaps(occ, b, getPart(b.partId)))) continue;
+    if ((size || rest.length) && !to.some(b => isSupported(occ, b, getPart(b.partId), ground))) continue;
+    if (validMove(bricks, idxs, to, getPart, size)) return dy;
+  }
+  return null;
 }
 
 // Renumber steps to 0..n-1 keeping order; removes gaps left by deletions.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { BUILTIN_PARTS, footprint, buildOccupancy, overlaps, isSupported, canPlace, compactSteps, stepCount,
-  defaultName, nearestColorName, snapFromHit, groupParts,
+  defaultName, nearestColorName, snapFromHit, nextFit, groupParts,
   shifted, rotatedInPlace, validMove, viewAxes, sections, autoSections, toggleSectionAt,
   groundLevel, floatingBricks, rotatedGroup, groupPath, groupMembers, selectLevels, makeGroup, ungroup, duplicateNodes,
   pruneRefs, linkExpand, swapParts, nextName, mirrored, reorderBottomUp, moveSteps, mergePrev, splitSteps,
@@ -67,6 +67,19 @@ const hb = { x: 0, y: 0, z: 0, w: 2, d: 4, h: 3 };
 assert.deepEqual(snapFromHit({ point: { x: 1.2, y: 1.2, z: 2.1 }, normal: { x: 0, y: 1, z: 0 }, brick: hb }, 1, 1, 1, PH), { x: 1, y: 3, z: 2 });
 assert.deepEqual(snapFromHit({ point: { x: 2, y: 0.6, z: 1.5 }, normal: { x: 1, y: 0, z: 0 }, brick: hb }, 1, 2, 3, PH), { x: 2, y: 0, z: 1 });
 assert.deepEqual(snapFromHit({ point: { x: 0.5, y: 0.6, z: 0 }, normal: { x: 0, y: 0, z: -1 }, brick: hb }, 1, 2, 3, PH), { x: 0, y: 0, z: -2 });
+
+// a bigger part touched onto the side of a smaller one goes on top; same size or smaller goes beside
+const sb = { x: 5, y: 0, z: 5, w: 1, d: 1, h: 3 }, side = { point: { x: 5.5, y: 0.6, z: 6 }, normal: { x: 0, y: 0, z: 1 }, brick: sb };
+assert.equal(snapFromHit(side, 4, 4, 1, PH).y, 3);
+assert.deepEqual(snapFromHit(side, 1, 1, 1, PH), { x: 5, y: 0, z: 6 });
+{ // nextFit: climbs over what is in the way, skips heights with nothing underneath, null when nothing holds it
+  const post = b('rbrick-1x1', 5, 0, 5), over = b('plate-4x4', 4, 0, 4), away = b('plate-4x4', 9, 0, 9);
+  assert.equal(nextFit([post], [], [over], 1, get, 0), 3);
+  assert.equal(nextFit([post, { ...over, y: 3 }], [1], [{ ...over, y: 3 }], -1, get, 16), null, 'post fills the space below');
+  assert.equal(nextFit([post, away], [1], [away], 1, get, 16), null, 'no brick to rest on');
+  const roof = b('plate-2x2', 5, 3, 5), floor = b('plate-1x1', 6, 0, 6);
+  assert.equal(nextFit([post, roof, floor], [2], [floor], 1, get, 16), 2, 'hangs right under the roof plate');
+}
 
 // moves and nudges
 const A = b('brick-2x2', 0, 0, 0), B = b('brick-2x2', 2, 0, 0);
