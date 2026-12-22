@@ -37,6 +37,15 @@ assert.deepEqual(compactSteps(steps).map(x => x.step), [0, 1, 1, 2]);
 assert.equal(stepCount(steps), 3);
 assert.deepEqual(groupParts(steps), [{ partId: 'brick-1x1', color: '#C91A09', count: 4 }]);
 
+// round parts: brick/plate heights, stack like square ones, name and mirror work; every built-in kind has a Korean name
+assert.equal(get('rbrick-2x2').h, 3);
+assert.equal(get('rplate-1x1').h, 1);
+assert.ok(canPlace([b('rbrick-2x2', 0, 0, 0)], b('rplate-1x1', 1, 3, 1), get, 16), 'round plate on round brick ok');
+assert.ok(!canPlace([b('rbrick-2x2', 0, 0, 0)], b('rplate-1x1', 1, 2, 1), get, 16), 'inside a round brick rejected');
+assert.equal(defaultName('빨강', 'rbrick', 2, 2), '빨강 2×2 원기둥 브릭');
+assert.deepEqual(mirrored([b('rbrick-2x2', 0, 0, 0)], get, 'x', 1).map(m => [m.x, m.z]), [[2, 0]]);
+assert.ok(BUILTIN_PARTS.every(p => !p.name.includes('undefined')));
+
 // naming
 assert.equal(defaultName('빨강', 'brick', 2, 4), '빨강 2×4 브릭');
 assert.equal(defaultName('파랑', 'box', 1, 2), '파랑 1×2 기타 부품');

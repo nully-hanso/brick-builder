@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import * as L from './logic.js?v=9'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
+import * as L from './logic.js?v=10'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
 
 const PH = 0.4, STUD_R = 0.3, STUD_H = 0.17, DROP = 6;
 const $ = s => document.querySelector(s);
@@ -101,11 +101,18 @@ function partGeometry(part) {
       // profile in (z, y): flat top-back row, 45°-ish face down to a small front lip
       body = new THREE.ExtrudeGeometry(new THREE.Shape([v(0, 0), v(d, 0), v(d, 0.12), v(1, h), v(0, h)]), { depth: w, bevelEnabled: false });
       body.rotateY(-Math.PI / 2).translate(w, 0, 0);
-    } else body = new THREE.BoxGeometry(w, h, d).translate(w / 2, h / 2, d / 2);
+    } else if (L.isRound(kind)) body = new THREE.CylinderGeometry(w / 2, w / 2, h, 32).translate(w / 2, h / 2, d / 2);
+    else body = new THREE.BoxGeometry(w, h, d).translate(w / 2, h / 2, d / 2);
     const list = [body.index ? body.toNonIndexed() : body];
     if (kind !== 'tile') {
       for (let x = 0; x < w; x++) for (let z = 0; z < (kind === 'slope' ? 1 : d); z++) {
-        list.push(studGeo.clone().translate(x + 0.5, h + STUD_H / 2, z + 0.5).toNonIndexed());
+        let sx = x + 0.5, sz = z + 0.5;
+        if (L.isRound(kind)) { // skip studs outside the round edge; pull the 2×2 ones in a hair so they don't poke through the wall of the part above
+          const c = w / 2, r = Math.hypot(sx - c, sz - c), k = r ? Math.min(1, (c - STUD_R - 0.02) / r) : 1;
+          if (r + STUD_R > c + 0.01) continue;
+          sx = c + (sx - c) * k; sz = c + (sz - c) * k;
+        }
+        list.push(studGeo.clone().translate(sx, h + STUD_H / 2, sz).toNonIndexed());
       }
     }
     geo = mergeGeometries(list);
@@ -351,12 +358,13 @@ $('#newSize').onclick = e => {
   const s = e.target.dataset.size;
   if (s) { newSize = +s; $('#newSize').querySelectorAll('[data-size]').forEach(x => x.classList.toggle('on', x === e.target)); }
 };
-$('#newGo').onclick = () => {
+$('#newGo').onclick = $('#newPhoto').onclick = e => {
   const b = { id: uid(), name: `작품 ${data.builds.length + 1}`, size: newSize, bricks: [], oneStep: true, stepClosed: false, updated: Date.now() };
   data.builds.push(b);
   persist();
   show($('#newSize'), false);
   openEditor(b);
+  if (e.currentTarget.id === 'newPhoto') openPhotoImport();
 };
 
 $('#exportBtn').onclick = () => {
@@ -863,7 +871,7 @@ function renderPalette() {
       grid.append(row);
     }
   } else {
-    const kinds = tab === 'tile' ? ['tile', 'slope'] : [tab];
+    const kinds = { tile: ['tile', 'slope'], round: ['rbrick', 'rplate'] }[tab] || [tab];
     for (const p of L.BUILTIN_PARTS) if (kinds.includes(p.kind)) grid.append(partButton(p));
   }
   const row = $('#colorRow');
@@ -1108,6 +1116,7 @@ function loadRegImage(src) {
     regCanvas.height = Math.round(img.height * s);
     regCanvas.getContext('2d').drawImage(img, 0, 0, regCanvas.width, regCanvas.height);
   };
+  img.onerror = () => warn('사진을 열지 못했어요. 다른 사진을 골라 주세요.');
   img.src = src;
 }
 $('#regFile').onchange = e => {
@@ -1137,6 +1146,7 @@ function renderReg() {
   $('#regColorName').textContent = cname;
   $('#regKind').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.kind === reg.kind));
   if (reg.kind === 'slope') reg.d = Math.max(2, reg.d);
+  if (L.isRound(reg.kind)) reg.d = reg.w;
   for (const s of document.querySelectorAll('.stepper')) s.querySelector('b').textContent = reg[s.dataset.k];
   show($('.stepper[data-k="h"]'), reg.kind === 'box');
   if (!reg.nameTouched) $('#regName').value = L.defaultName(cname, reg.kind, reg.w, reg.d);
@@ -1145,8 +1155,9 @@ $('#regKind').onclick = e => { if (e.target.dataset.kind) { reg.kind = e.target.
 for (const s of document.querySelectorAll('.stepper')) {
   const [minus, plus] = s.querySelectorAll('button'), k = s.dataset.k;
   const min = () => (k === 'd' && reg.kind === 'slope' ? 2 : 1);
-  minus.onclick = () => { reg[k] = Math.max(min(), reg[k] - 1); renderReg(); };
-  plus.onclick = () => { reg[k] = Math.min(16, reg[k] + 1); renderReg(); };
+  const set = v => { reg[k] = v; if (k === 'd' && L.isRound(reg.kind)) reg.w = v; renderReg(); };
+  minus.onclick = () => set(Math.max(min(), reg[k] - 1));
+  plus.onclick = () => set(Math.min(16, reg[k] + 1));
 }
 $('#regName').oninput = () => { reg.nameTouched = true; };
 $('#regBack').onclick = () => (build ? openEditor(build) : go('home'));
@@ -1347,7 +1358,12 @@ async function nextFile() {
   if (!f) return closeImport();
   $('#impCount').textContent = `사진 ${imp.total - imp.files.length} / ${imp.total}`;
   const url = URL.createObjectURL(f), img = new Image();
-  try { img.src = url; await img.decode(); } catch { URL.revokeObjectURL(url); warn('사진을 열지 못했어요. 다른 사진을 골라 주세요.'); return nextFile(); }
+  try { img.src = url; await img.decode(); } catch {
+    URL.revokeObjectURL(url);
+    warn('사진을 열지 못했어요. 다른 사진을 골라 주세요.');
+    const none = !imp.files.length && (build.photoSteps?.length || 0) === imp.firstNew;
+    return none ? impStage('pick') : nextFile(); // nothing usable: stay here so another photo can be picked
+  }
   const s = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight)); // work on a downscaled copy
   const W = Math.round(img.naturalWidth * s), H = Math.round(img.naturalHeight * s);
   imp.src = canvasOf(W, H);

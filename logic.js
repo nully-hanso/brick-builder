@@ -1,6 +1,6 @@
 // Pure grid logic: no three.js, no DOM. x,z in studs, y in plates.
 
-export const KIND_KO = { brick: '브릭', plate: '플레이트', tile: '타일', slope: '경사', box: '기타 부품' };
+export const KIND_KO = { brick: '브릭', plate: '플레이트', tile: '타일', slope: '경사', rbrick: '원기둥 브릭', rplate: '원기둥 플레이트', box: '기타 부품' };
 
 export const COLORS = [
   ['#F4F4F4', '하양'], ['#A0A5A9', '밝은 회색'], ['#6C6E68', '진한 회색'], ['#1B2A34', '검정'],
@@ -15,6 +15,8 @@ const SIZES = {
   plate: ['1x1', '1x2', '1x3', '1x4', '1x6', '1x8', '2x2', '2x3', '2x4', '2x6', '2x8', '4x4', '4x6', '6x6'],
   tile: ['1x1', '1x2', '1x4', '2x2'],
   slope: ['1x2', '2x2', '2x3', '2x4'],
+  rbrick: ['1x1', '2x2'],
+  rplate: ['1x1', '2x2'],
 };
 
 export const BUILTIN_PARTS = Object.entries(SIZES).flatMap(([kind, list]) => list.map(s => {
@@ -22,8 +24,10 @@ export const BUILTIN_PARTS = Object.entries(SIZES).flatMap(([kind, list]) => lis
   return { id: `${kind}-${s}`, kind, w, d, h: heightOf({ kind }), name: `${w}×${d} ${KIND_KO[kind]}` };
 }));
 
+export const isRound = kind => kind === 'rbrick' || kind === 'rplate'; // always w = d; still fills its whole square of cells
+
 export function heightOf(part) {
-  return part.kind === 'brick' || part.kind === 'slope' ? 3 : part.kind === 'box' ? part.h : 1;
+  return ['brick', 'slope', 'rbrick'].includes(part.kind) ? 3 : part.kind === 'box' ? part.h : 1;
 }
 
 // rot = quarter turns 0..3 (old saves only have 0/1). Odd turns swap width and depth.

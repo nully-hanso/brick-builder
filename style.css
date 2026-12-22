@@ -64,7 +64,7 @@ input { font: inherit; min-height: 48px; padding: 8px 12px; border: 1px solid #c
 .palbody { display: flex; flex-direction: column; min-height: 0; flex: 1; padding: 0 10px 10px; }
 #palette.collapsed .palbody { display: none; }
 #palette.collapsed { align-self: start; }
-.tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
 .tabs button { padding: 4px; font-size: 14px; }
 #partGrid { flex: 1; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; padding: 10px 2px; align-content: start; touch-action: pan-y; }
 .part { flex-direction: column; gap: 2px; padding: 4px; min-height: 96px; font-size: 14px; background: #f4f6f9; box-shadow: none; border: 3px solid transparent; }
@@ -109,7 +109,7 @@ input { font: inherit; min-height: 48px; padding: 8px 12px; border: 1px solid #c
 .phimg { position: relative; flex: 1; min-height: 0; background: #f4f6f9; border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
 .phimg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; cursor: zoom-in; }
 .phnav { display: flex; gap: 8px; }
-.phnav button { flex: 1; min-height: 60px; font-size: 24px; }
+.phnav button { flex: 1; min-height: 60px; font-size: 24px; word-break: keep-all; }
 #phNext.primary { font-size: 19px; }
 #phMenu { position: absolute; top: 62px; right: 10px; z-index: 4; display: flex; flex-direction: column; gap: 6px; padding: 8px; background: #fff; border-radius: 14px; box-shadow: 0 6px 20px #0003; }
 #photoTab { grid-area: photo; align-self: start; margin: 8px 0; }
@@ -268,8 +268,8 @@ body.phone .grab::before { content: ''; display: block; width: 44px; height: 5px
 body.phone #palette .palbody, body.phone #palette.collapsed .palbody { display: flex; padding: 0 10px 8px; }
 body.phone #sheetTabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 0 10px 6px; touch-action: none; }
 body.phone #sheetTabs button { font-size: 15px; }
-body.phone #palette .tabs { grid-template-columns: repeat(4, 1fr); }
-body.phone #palette .tabs button { box-shadow: none; background: #f4f6f9; }
+body.phone #palette .tabs { grid-template-columns: repeat(5, 1fr); }
+body.phone #palette .tabs button { padding: 4px 0; font-size: 13px; white-space: nowrap; box-shadow: none; background: #f4f6f9; }
 body.phone #palette .tabs button.on { background: #e3eeff; color: #1f6feb; }
 body.phone #palette .tabs [data-tab="group"], body.phone #palette .tabs [data-tab="link"] { display: none; }
 body.phone #palette[data-st="color"] .tabs, body.phone #palette[data-st="color"] #partGrid,
