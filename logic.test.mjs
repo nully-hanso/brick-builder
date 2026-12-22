@@ -42,6 +42,13 @@ assert.equal(get('rbrick-2x2').h, 3);
 assert.equal(get('rplate-1x1').h, 1);
 assert.ok(canPlace([b('rbrick-2x2', 0, 0, 0)], b('rplate-1x1', 1, 3, 1), get, 16), 'round plate on round brick ok');
 assert.ok(!canPlace([b('rbrick-2x2', 0, 0, 0)], b('rplate-1x1', 1, 2, 1), get, 16), 'inside a round brick rejected');
+for (const s of ['1x1', '2x2']) {
+  const r = get(`rtile-${s}`), t = get(`tile-${s}`);
+  assert.deepEqual([r.w, r.d, r.h], [t.w, t.d, t.h], 'round tile takes the same cells as the square one');
+  for (const y of [0, 1, 2]) assert.equal(canPlace([b(r.id, 0, 0, 0)], b('brick-1x1', 0, y, 0), get, 16),
+    canPlace([b(t.id, 0, 0, 0)], b('brick-1x1', 0, y, 0), get, 16), 'same stacking rule as the square tile');
+}
+assert.equal(defaultName('하양', 'rtile', 1, 1), '하양 1×1 둥근 타일');
 assert.equal(defaultName('빨강', 'rbrick', 2, 2), '빨강 2×2 원기둥 브릭');
 assert.deepEqual(mirrored([b('rbrick-2x2', 0, 0, 0)], get, 'x', 1).map(m => [m.x, m.z]), [[2, 0]]);
 assert.ok(BUILTIN_PARTS.every(p => !p.name.includes('undefined')));

@@ -1,6 +1,6 @@
 // Pure grid logic: no three.js, no DOM. x,z in studs, y in plates.
 
-export const KIND_KO = { brick: '브릭', plate: '플레이트', tile: '타일', slope: '경사', rbrick: '원기둥 브릭', rplate: '원기둥 플레이트', box: '기타 부품' };
+export const KIND_KO = { brick: '브릭', plate: '플레이트', tile: '타일', slope: '경사', rbrick: '원기둥 브릭', rplate: '원기둥 플레이트', rtile: '둥근 타일', box: '기타 부품' };
 
 export const COLORS = [
   ['#F4F4F4', '하양'], ['#A0A5A9', '밝은 회색'], ['#6C6E68', '진한 회색'], ['#1B2A34', '검정'],
@@ -17,6 +17,7 @@ const SIZES = {
   slope: ['1x2', '2x2', '2x3', '2x4'],
   rbrick: ['1x1', '2x2'],
   rplate: ['1x1', '2x2'],
+  rtile: ['1x1', '2x2'],
 };
 
 export const BUILTIN_PARTS = Object.entries(SIZES).flatMap(([kind, list]) => list.map(s => {
@@ -24,7 +25,7 @@ export const BUILTIN_PARTS = Object.entries(SIZES).flatMap(([kind, list]) => lis
   return { id: `${kind}-${s}`, kind, w, d, h: heightOf({ kind }), name: `${w}×${d} ${KIND_KO[kind]}` };
 }));
 
-export const isRound = kind => kind === 'rbrick' || kind === 'rplate'; // always w = d; still fills its whole square of cells
+export const isRound = kind => ['rbrick', 'rplate', 'rtile'].includes(kind); // always w = d; still fills its whole square of cells
 
 export function heightOf(part) {
   return ['brick', 'slope', 'rbrick'].includes(part.kind) ? 3 : part.kind === 'box' ? part.h : 1;

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import * as L from './logic.js?v=10'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
+import * as L from './logic.js?v=11'; // bump ?v= in index.html and here on each release so iPads don't mix old and new files
 
 const PH = 0.4, STUD_R = 0.3, STUD_H = 0.17, DROP = 6;
 const $ = s => document.querySelector(s);
@@ -104,7 +104,7 @@ function partGeometry(part) {
     } else if (L.isRound(kind)) body = new THREE.CylinderGeometry(w / 2, w / 2, h, 32).translate(w / 2, h / 2, d / 2);
     else body = new THREE.BoxGeometry(w, h, d).translate(w / 2, h / 2, d / 2);
     const list = [body.index ? body.toNonIndexed() : body];
-    if (kind !== 'tile') {
+    if (kind !== 'tile' && kind !== 'rtile') {
       for (let x = 0; x < w; x++) for (let z = 0; z < (kind === 'slope' ? 1 : d); z++) {
         let sx = x + 0.5, sz = z + 0.5;
         if (L.isRound(kind)) { // skip studs outside the round edge; pull the 2×2 ones in a hair so they don't poke through the wall of the part above
@@ -871,7 +871,7 @@ function renderPalette() {
       grid.append(row);
     }
   } else {
-    const kinds = { tile: ['tile', 'slope'], round: ['rbrick', 'rplate'] }[tab] || [tab];
+    const kinds = { tile: ['tile', 'slope'], round: ['rbrick', 'rplate', 'rtile'] }[tab] || [tab];
     for (const p of L.BUILTIN_PARTS) if (kinds.includes(p.kind)) grid.append(partButton(p));
   }
   const row = $('#colorRow');
