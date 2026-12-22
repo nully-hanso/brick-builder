@@ -4,7 +4,7 @@ import { BUILTIN_PARTS, footprint, buildOccupancy, overlaps, isSupported, canPla
   shifted, rotatedInPlace, validMove, viewAxes, sections, autoSections, toggleSectionAt,
   groundLevel, floatingBricks, rotatedGroup, groupPath, groupMembers, selectLevels, makeGroup, ungroup, duplicateNodes,
   pruneRefs, linkExpand, swapParts, nextName, mirrored, reorderBottomUp, moveSteps, mergePrev, splitSteps,
-  homography, applyHomography, swapSteps, dropStep, shiftSteps } from './logic.js';
+  homography, applyHomography, swapSteps, dropStep, shiftSteps, toBase, resizeRect } from './logic.js';
 
 const parts = Object.fromEntries(BUILTIN_PARTS.map(p => [p.id, p]));
 const get = id => parts[id];
@@ -239,5 +239,18 @@ assert.deepEqual(raw(dropStep(ps, 1)), [0, 0, 1, 1], 'removed step joins the one
 assert.deepEqual(raw(dropStep(ps, 0)), [0, 0, 1, 1], 'first step joins the next');
 assert.deepEqual(raw(shiftSteps(ps, [1], -1, 2)), [0, 0, 2, 2]);
 assert.equal(shiftSteps(ps, [2], 1, 2), null, 'cannot pass the last photo');
+
+{ // start bricks: all of them, only some, and none left to move
+  const st = r => r.bricks.map(x => x.step), five = [0, 1, 2, 3, 4].map(i => b('brick-1x1', i, 0, 0, 0, i));
+  assert.deepEqual([st(toBase(five, [0, 1, 2, 3, 4], 0)), toBase(five, [0, 1, 2, 3, 4], 0).base], [[0, 1, 2, 3, 4], 5]);
+  const some = toBase(five, [1, 3], 0); // photo 1's brick (step 0) must still be on photo 1 = step base + 0
+  assert.deepEqual([st(some), some.base], [[2, 0, 4, 1, 6], 2]);
+  assert.equal(toBase(five, [0, 1], 2), null);
+}
+{
+  const near = (a, e) => Object.keys(e).forEach(k => assert.ok(Math.abs(a[k] - e[k]) < 1e-9, k)), q = { x: 0.2, y: 0.2, w: 0.4, h: 0.4 };
+  near(resizeRect(q, 'br', 0.1, -0.1, 0.03), { x: 0.2, y: 0.2, w: 0.5, h: 0.3 });
+  near(resizeRect(q, 'tl', -0.5, 0.9, 0.03), { x: 0, y: 0.57, w: 0.6, h: 0.03 });
+}
 
 console.log('logic tests passed');

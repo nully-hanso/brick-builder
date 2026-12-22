@@ -401,7 +401,7 @@ export function splitSteps(bricks, idxs) {
   });
 }
 
-// ---------- photo manual (설명서 사진): photo step k (1-based) ↔ brick step k-1 ----------
+// ---------- photo manual (설명서 사진): photo step k (1-based) ↔ brick step photoBase + k-1 ----------
 
 // 3×3 homography (row-major, h[8] = 1) taking the 4 points `from` to the 4 points `to` ([[x, y], …]).
 export function homography(from, to) {
@@ -434,4 +434,25 @@ export function shiftSteps(bricks, idxs, d, max) {
   const sel = new Set(idxs);
   if (idxs.some(i => bricks[i].step + d < 0 || bricks[i].step + d > max)) return null;
   return bricks.map((b, i) => (sel.has(i) ? { ...b, step: b.step + d } : b));
+}
+
+// Bricks idxs become start bricks: steps before photo 1 (`base` = how many there are already). They keep their order among
+// themselves; the photos' steps move up. Returns {bricks, base, moved}, or null if none of them belongs to a photo.
+export function toBase(bricks, idxs, base) {
+  const sel = new Set(idxs.filter(i => bricks[i].step >= base)), ss = [...new Set([...sel].map(i => bricks[i].step))].sort((a, b) => a - b);
+  if (!sel.size) return null;
+  return {
+    bricks: bricks.map((b, i) => (sel.has(i) ? { ...b, step: base + ss.indexOf(b.step) } : b.step >= base ? { ...b, step: b.step + ss.length } : b)),
+    base: base + ss.length, moved: sel.size,
+  };
+}
+
+// Rectangle {x, y, w, h} in 0..1 with corner h ('tl' | 'tr' | 'bl' | 'br') dragged by (dx, dy); the opposite corner stays.
+export function resizeRect(r, h, dx, dy, min) {
+  const side = (from, size, low, d) => { // low: the dragged edge is the left/top one
+    if (low) { const a = Math.min(from + size - min, Math.max(0, from + d)); return [a, from + size - a]; }
+    return [from, Math.min(1, Math.max(from + min, from + size + d)) - from];
+  };
+  const [x, w] = side(r.x, r.w, h[1] === 'l', dx), [y, hh] = side(r.y, r.h, h[0] === 't', dy);
+  return { x, y, w, h: hh };
 }
